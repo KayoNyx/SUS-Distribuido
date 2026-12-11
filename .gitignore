@@ -1,0 +1,6 @@
+bin/
+obj/
+dados/
+logs/
+*.o
+*.exe
