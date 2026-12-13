@@ -189,7 +189,12 @@ int msg_desserializar(msg_t *m, const char *buf, size_t tamanho)
         for (size_t j = igual + 1; j < fim; j++) {
             if (buf[j] == '\\' && j + 1 < fim) {
                 char prox = buf[++j];
-                valor[v++] = prox == 'n' ? '\n' : prox == 'r' ? '\r' : prox;
+                if (prox == 'n')
+                    valor[v++] = '\n';
+                else if (prox == 'r')
+                    valor[v++] = '\r';
+                else
+                    valor[v++] = prox;
             } else {
                 valor[v++] = buf[j];
             }

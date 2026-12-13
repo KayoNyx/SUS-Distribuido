@@ -62,7 +62,9 @@ static const char *ESPECIALIDADES[N_SERVICOS] = { "clinico_geral", "pediatria", 
 
 const char *tipo_nome(int tipo)
 {
-    return tipo == TIPO_VACINA ? "VACINA" : tipo == TIPO_CONSULTA ? "CONSULTA" : "?";
+    if (tipo == TIPO_VACINA) return "VACINA";
+    if (tipo == TIPO_CONSULTA) return "CONSULTA";
+    return "?";
 }
 
 int tipo_de_texto(const char *txt)

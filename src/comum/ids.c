@@ -82,23 +82,24 @@ bool cpf_valido(const char *entrada)
     return digito_verificador(c, 9) == c[9] - '0' && digito_verificador(c, 10) == c[10] - '0';
 }
 
-void cpf_gerar(uint64_t semente, char saida[12])
+/* Gera um CPF fictício válido. A mesma semente sempre gera o mesmo CPF,
+ * por isso o cadastro inicial sai igual em toda execução. */
+void cpf_gerar(unsigned semente, char saida[12])
 {
-    uint64_t x = semente * 0x9E3779B97F4A7C15ull + 0x632BE59BD9B4E019ull;
+    srand(semente);
     do {
-        for (int i = 0; i < 9; i++) {
-            x ^= x >> 33;
-            x *= 0xFF51AFD7ED558CCDull;
-            x ^= x >> 29;
-            saida[i] = (char)('0' + (int)(x % 10));
-        }
+        for (int i = 0; i < 9; i++) saida[i] = (char)('0' + rand() % 10);
         saida[9]  = (char)('0' + digito_verificador(saida, 9));
         saida[10] = (char)('0' + digito_verificador(saida, 10));
         saida[11] = '\0';
-    } while (!cpf_valido(saida));
+    } while (!cpf_valido(saida)); /* evita os casos como 000.000.000-00 */
 }
 
 void cpf_formatar(const char *cpf11, char saida[15])
 {
+    if (strlen(cpf11) != 11) { /* não é um CPF só com dígitos: mostra como veio */
+        copiar(saida, 15, cpf11);
+        return;
+    }
     snprintf(saida, 15, "%.3s.%.3s.%.3s-%.2s", cpf11, cpf11 + 3, cpf11 + 6, cpf11 + 9);
 }

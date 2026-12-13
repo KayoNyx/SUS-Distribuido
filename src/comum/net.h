@@ -30,9 +30,9 @@ void   net_fechar(sock_t s);
 bool   net_porta_ativa(const char *host, int porta);
 
 /* Servidor TCP genérico: uma thread aceita conexões e cada cliente é
- * atendido por uma thread própria, que chama tratador(cliente, ctx).
+ * atendido por uma thread própria, que chama tratador(cliente).
  * A conexão é fechada automaticamente quando o tratador retorna. */
-typedef void (*net_tratador)(sock_t cliente, void *ctx);
-int    net_servidor_iniciar(const char *host, int porta, net_tratador tratador, void *ctx);
+typedef void (*net_tratador)(sock_t cliente);
+int    net_servidor_iniciar(const char *host, int porta, net_tratador tratador);
 
 #endif

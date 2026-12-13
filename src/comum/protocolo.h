@@ -5,7 +5,6 @@
  *
  *     Estado -> Federal
  *       REGISTRAR_ESTADO        estado avisa que está online
- *       NOTIFICAR_ATENDIMENTO   cidadão de OUTRO estado foi atendido aqui
  *       VALIDAR_CIDADAO         pede ao Federal para validar ID/CPF de outro estado
  *     Federal -> Estado
  *       CONSULTAR_PENDENCIAS    "você tem atendimentos pendentes?"
@@ -15,8 +14,7 @@
  *            + FIM_PENDENCIAS
  *          Federal confirma com CONFIRMAR_RECEBIMENTO; só então o Estado
  *          apaga as pendências (nada se perde se a conexão cair no meio).
- *       DISTRIBUIR_COTAS        lote do mês + ajustes por município
- *       ENCAMINHAR_NOTIFICACAO  repassa aviso ao estado de origem do cidadão
+ *       DISTRIBUIR_COTAS        cota base por município + ajustes do mês
  *       VALIDAR_CIDADAO         repassa a validação ao estado de origem
  *     Painel/Demo -> Federal
  *       ADMIN_VIRAR_MES, ADMIN_STATUS
@@ -71,15 +69,12 @@ typedef struct {
     char destino_nome[64];
     int  distancia_km;
     char rota[256];
-    char chave[48];
     char motivo[160];
 } indicacao_t;
 
 int stub_estado_validar_cidadao(int ie, const char *id, const char *cpf, validacao_t *out);
 int stub_estado_notificar_atendimento(int ie, const evento_t *ev);
 int stub_estado_indicar_municipio(int ie, int municipio, int tipo, const char *servico, indicacao_t *out);
-int stub_estado_consumir_chave(int ie, const char *chave, int municipio, int tipo, const char *servico,
-                               bool *aceita, char *motivo, size_t n_motivo);
 
 /* ---------- STUBS: procedimentos do MUNICÍPIO (chamados pelo Estado) ---------- */
 int stub_municipio_receber_cota(int ie, int mun, int mes, int vacina, int consulta,

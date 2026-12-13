@@ -9,8 +9,8 @@
  *   - compensação INTERESTADUAL: fica pendente até o Federal perguntar
  *     (Socket: CONSULTAR_PENDENCIAS -> LIMPO / COM_PENDENCIAS);
  *   - repassar a cota mensal recebida do Federal para os municípios (RPC);
- *   - indicar o município mais próximo com o serviço (grafo + Dijkstra)
- *     e emitir a "chave" de encaminhamento.
+ *   - indicar o município mais próximo que oferece um serviço que o
+ *     município do cidadão não tem (grafo + Dijkstra).
  *
  * Uso:  estado <UF> [--limpar] [--quieto]
  */
@@ -45,14 +45,17 @@ typedef struct {
     int      mun_atendeu; /* município DESTE estado que atendeu */
 } pendencia_t;
 
+/* Evento já recebido de um município (para não contar duas vezes se ele reenviar). */
 typedef struct {
-    char chave[48];
-    int  destino;
-    int  tipo;
-    char servico[24];
-    int  usada;
+    char evento[48];
     int  mes;
-} chave_t;
+} evento_visto;
+
+/* Ajuste de cota com o texto que vai para o histórico do município. */
+typedef struct {
+    cota_ajuste a;
+    char        motivo[200];
+} ajuste_texto;
 
 static struct {
     int                ie;
@@ -65,9 +68,10 @@ static struct {
     uint64_t           prox_cid;
     pendencia_t       *pint;  int n_pint, cap_pint; /* internas */
     pendencia_t       *pext;  int n_pext, cap_pext; /* interestaduais abertas */
-    char             (*vistos)[48]; int n_vistos, cap_vistos; /* eventos já recebidos */
-    chave_t           *ch;    int n_ch, cap_ch;
+    evento_visto      *vistos; int n_vistos, cap_vistos;
     cota_municipio     cotas[MAX_MUNICIPIOS + 1];
+    bool               cota_entregue[MAX_MUNICIPIOS + 1]; /* o município já recebeu a cota do mês? */
+    ajuste_texto      *aj_mes; int n_aj_mes; /* ajustes do mês atual (para o reenvio levar os motivos) */
 } E;
 
 /* ======================================================== persistência */
@@ -117,19 +121,14 @@ static void salvar(void) /* com E.mtx travado */
     salvar_pendencias(&m, "interna", E.pint, E.n_pint);
     salvar_pendencias(&m, "interestadual", E.pext, E.n_pext);
     msg_set_int(&m, "vistos.n", E.n_vistos);
-    for (int i = 0; i < E.n_vistos; i++) msg_set_item(&m, "vistos", i, "evento", E.vistos[i]);
-    msg_set_int(&m, "chaves.n", E.n_ch);
-    for (int i = 0; i < E.n_ch; i++) {
-        msg_set_item(&m, "chaves", i, "chave", E.ch[i].chave);
-        msg_setf_item(&m, "chaves", i, "destino", "%d", E.ch[i].destino);
-        msg_setf_item(&m, "chaves", i, "tipo", "%d", E.ch[i].tipo);
-        msg_set_item(&m, "chaves", i, "servico", E.ch[i].servico);
-        msg_setf_item(&m, "chaves", i, "usada", "%d", E.ch[i].usada);
-        msg_setf_item(&m, "chaves", i, "mes", "%d", E.ch[i].mes);
+    for (int i = 0; i < E.n_vistos; i++) {
+        msg_set_item(&m, "vistos", i, "evento", E.vistos[i].evento);
+        msg_setf_item(&m, "vistos", i, "mes", "%d", E.vistos[i].mes);
     }
     for (int mu = 1; mu <= E.e->n_municipios; mu++) {
         msg_setf_item(&m, "cota", mu, "vacina", "%d", E.cotas[mu].cota[TIPO_VACINA]);
         msg_setf_item(&m, "cota", mu, "consulta", "%d", E.cotas[mu].cota[TIPO_CONSULTA]);
+        msg_setf_item(&m, "cota", mu, "entregue", "%d", E.cota_entregue[mu]);
         msg_setf_item(&m, "divida", mu, "vacina", "%d", E.cotas[mu].divida[TIPO_VACINA]);
         msg_setf_item(&m, "divida", mu, "consulta", "%d", E.cotas[mu].divida[TIPO_CONSULTA]);
     }
@@ -189,12 +188,13 @@ static void carregar_ou_gerar_cadastro(void)
         E.prox_cid = 1;
         for (int mu = 1; mu <= E.e->n_municipios; mu++)
             for (int k = 0; k < CIDADAOS_INICIAIS_POR_MUNICIPIO; k++) {
-                uint64_t cid  = E.prox_cid++;
-                uint64_t seed = ((uint64_t)E.e->codigo << 40) ^ cid;
+                uint64_t cid = E.prox_cid++;
+                /* semente diferente para cada estado, para não repetir CPFs entre GO e MG */
+                unsigned semente = (unsigned)(E.e->codigo * 100000 + (int)cid);
                 char nome[64], cpf[12];
-                snprintf(nome, sizeof nome, "%s %s", NOMES[(seed * 7 + (uint64_t)mu) % 20],
-                         SOBRENOMES[(seed * 13 + (uint64_t)k * 3) % 20]);
-                cpf_gerar(seed, cpf);
+                snprintf(nome, sizeof nome, "%s %s", NOMES[(semente * 7 + mu) % 20],
+                         SOBRENOMES[(semente * 13 + k * 3) % 20]);
+                cpf_gerar(semente, cpf);
                 adicionar_cidadao(cid, mu, nome, cpf);
             }
         salvar_cadastro();
@@ -215,22 +215,14 @@ static void carregar_estado(void)
         int nv = (int)msg_get_int(&m, "vistos.n", 0);
         for (int i = 0; i < nv; i++) {
             VEC_GARANTIR(E.vistos, E.n_vistos, E.cap_vistos);
-            copiar(E.vistos[E.n_vistos++], sizeof E.vistos[0], msg_get_item(&m, "vistos", i, "evento", ""));
-        }
-        int nc = (int)msg_get_int(&m, "chaves.n", 0);
-        for (int i = 0; i < nc; i++) {
-            VEC_GARANTIR(E.ch, E.n_ch, E.cap_ch);
-            chave_t *c = &E.ch[E.n_ch++];
-            copiar(c->chave, sizeof c->chave, msg_get_item(&m, "chaves", i, "chave", ""));
-            c->destino = (int)msg_get_item_int(&m, "chaves", i, "destino", 0);
-            c->tipo    = (int)msg_get_item_int(&m, "chaves", i, "tipo", 0);
-            copiar(c->servico, sizeof c->servico, msg_get_item(&m, "chaves", i, "servico", ""));
-            c->usada = (int)msg_get_item_int(&m, "chaves", i, "usada", 0);
-            c->mes   = (int)msg_get_item_int(&m, "chaves", i, "mes", 0);
+            evento_visto *v = &E.vistos[E.n_vistos++];
+            copiar(v->evento, sizeof v->evento, msg_get_item(&m, "vistos", i, "evento", ""));
+            v->mes = (int)msg_get_item_int(&m, "vistos", i, "mes", 0);
         }
         for (int mu = 1; mu <= E.e->n_municipios; mu++) {
             E.cotas[mu].cota[TIPO_VACINA]     = (int)msg_get_item_int(&m, "cota", mu, "vacina", 0);
             E.cotas[mu].cota[TIPO_CONSULTA]   = (int)msg_get_item_int(&m, "cota", mu, "consulta", 0);
+            E.cota_entregue[mu]               = msg_get_item_int(&m, "cota", mu, "entregue", 1) == 1;
             E.cotas[mu].divida[TIPO_VACINA]   = (int)msg_get_item_int(&m, "divida", mu, "vacina", 0);
             E.cotas[mu].divida[TIPO_CONSULTA] = (int)msg_get_item_int(&m, "divida", mu, "consulta", 0);
         }
@@ -325,8 +317,18 @@ static int rpc_validar_cidadao(const msg_t *a, msg_t *r)
 static bool evento_ja_visto(const char *ev) /* com E.mtx travado */
 {
     for (int i = 0; i < E.n_vistos; i++)
-        if (strcmp(E.vistos[i], ev) == 0) return true;
+        if (strcmp(E.vistos[i].evento, ev) == 0) return true;
     return false;
+}
+
+/* Um reenvio só acontece logo depois do envio original, então eventos de
+ * meses antigos não precisam mais ser lembrados (com E.mtx travado). */
+static void esquecer_eventos_antigos(int mes_atual)
+{
+    int j = 0;
+    for (int i = 0; i < E.n_vistos; i++)
+        if (E.vistos[i].mes >= mes_atual - 3) E.vistos[j++] = E.vistos[i];
+    E.n_vistos = j;
 }
 
 static int rpc_notificar_atendimento(const msg_t *a, msg_t *r)
@@ -340,6 +342,14 @@ static int rpc_notificar_atendimento(const msg_t *a, msg_t *r)
         return -1;
     }
     id_partes p = id_decodificar(id);
+    /* Com o Estado fora do ar o município atende sem validar o ID. Se o ID
+     * aponta para um município que não existe, o -1 não teria onde ser
+     * aplicado e o +1 criaria vacina do nada: então o evento é recusado. */
+    int ie_do_id = estado_indice_por_codigo(p.estado);
+    if (ie_do_id < 0 || !municipio_info_de(ie_do_id, (int)p.municipio) || !municipio_info_de(E.ie, ev.mun_atendeu)) {
+        msg_set(r, "rpc.erro", "evento com município inexistente");
+        return -1;
+    }
     char idf[48], atendeu[80], origem[80];
     id_formatar(id, idf, sizeof idf);
     nome_municipio(E.ie, ev.mun_atendeu, atendeu, sizeof atendeu);
@@ -363,7 +373,9 @@ static int rpc_notificar_atendimento(const msg_t *a, msg_t *r)
         return 0;
     }
     VEC_GARANTIR(E.vistos, E.n_vistos, E.cap_vistos);
-    copiar(E.vistos[E.n_vistos++], sizeof E.vistos[0], ev.evento);
+    copiar(E.vistos[E.n_vistos].evento, sizeof E.vistos[0].evento, ev.evento);
+    E.vistos[E.n_vistos].mes = E.mes; /* mês em que chegou aqui */
+    E.n_vistos++;
     if (interna) {
         VEC_GARANTIR(E.pint, E.n_pint, E.cap_pint);
         E.pint[E.n_pint++] = pd;
@@ -378,33 +390,20 @@ static int rpc_notificar_atendimento(const msg_t *a, msg_t *r)
     if (ie_origem >= 0) nome_municipio(ie_origem, (int)p.municipio, origem, sizeof origem);
     else snprintf(origem, sizeof origem, "%s-%02u", uf_sigla(p.estado), p.municipio);
 
-    char aviso[400];
-    snprintf(aviso, sizeof aviso,
-             "cidadão %s recebeu %s (%s) em %s no mês %d; a cota do município de origem terá -1 no próximo mês",
-             idf, tipo_nome(ev.tipo), ev.servico, atendeu, ev.mes);
-
     if (interna) {
         log_msg(L_INFO, "Pendência INTERNA registrada: %s atendeu cidadão de %s (%s). Compensação na virada do mês, sem o Federal.",
                 atendeu, origem, tipo_nome(ev.tipo));
-        /* avisa o município do cidadão (histórico) */
+        /* avisa o município do cidadão (fica no histórico dele) */
+        char aviso[400];
+        snprintf(aviso, sizeof aviso,
+                 "cidadão %s recebeu %s (%s) em %s no mês %d; a cota do município de origem terá -1 no próximo mês",
+                 idf, tipo_nome(ev.tipo), ev.servico, atendeu, ev.mes);
         stub_municipio_registrar_historico(E.ie, (int)p.municipio, aviso);
     } else {
+        /* O estado de origem fica sabendo na virada do mês, quando o Federal
+         * consulta as pendências e manda o ajuste para ele. */
         log_msg(L_INFO, "Pendência INTERESTADUAL registrada: %s atendeu cidadão de %s. Fica aguardando o Federal.",
                 atendeu, origem);
-        /* avisa já o estado de origem (e ele avisa o município), via Federal */
-        msg_t q, resp;
-        msg_init(&q);
-        msg_init(&resp);
-        msg_set(&q, "tipo", "NOTIFICAR_ATENDIMENTO");
-        msg_set(&q, "uf", E.e->sigla);
-        evento_para_msg(&ev, &q);
-        msg_set_int(&q, "uf_origem", (long long)p.estado);
-        msg_set_int(&q, "mun_origem", (long long)p.municipio);
-        msg_set(&q, "texto", aviso);
-        if (socket_requisicao("FEDERAL", CFG.federal.host, CFG.federal.porta, &q, &resp, TIMEOUT_PADRAO_MS) != 0)
-            log_msg(L_AVISO, "Aviso imediato não entregue; a compensação continua garantida pela consulta mensal de pendências");
-        msg_free(&q);
-        msg_free(&resp);
     }
     return 0;
 }
@@ -422,83 +421,38 @@ static int rpc_indicar_municipio(const msg_t *a, msg_t *r)
     int dist[MAX_MUNICIPIOS + 1], ant[MAX_MUNICIPIOS + 1];
     grafo_dijkstra(E.e, origem, dist, ant);
 
-    /* candidatos: oferecem o serviço, em ordem de distância */
-    int  n = E.e->n_municipios, ordem[MAX_MUNICIPIOS], k = 0;
-    for (int v = 1; v <= n; v++)
-        if (v != origem && dist[v] < GRAFO_INFINITO && municipio_oferece(municipio_info_de(E.ie, v), tipo, servico))
-            ordem[k++] = v;
-    for (int i = 1; i < k; i++) /* ordenação por inserção (no máximo 10 itens) */
-        for (int j = i; j > 0 && dist[ordem[j]] < dist[ordem[j - 1]]; j--) {
-            int t = ordem[j]; ordem[j] = ordem[j - 1]; ordem[j - 1] = t;
-        }
-
-    for (int i = 0; i < k; i++) {
-        int v = ordem[i], est[N_TIPOS], mes;
-        if (stub_municipio_consultar_estoque(E.ie, v, true, &mes, est) != RPC_OK || est[tipo] <= 0) continue;
-
-        int  rota[MAX_MUNICIPIOS + 1];
-        int  nr = grafo_rota(ant, origem, v, rota, MAX_MUNICIPIOS + 1);
-        char texto_rota[256] = "";
-        for (int j = 0; j < nr; j++) {
-            const municipio_info *mi = municipio_info_de(E.ie, rota[j]);
-            size_t len = strlen(texto_rota);
-            snprintf(texto_rota + len, sizeof texto_rota - len, "%s%s", j ? " -> " : "", mi ? mi->nome : "?");
-        }
-        char chave[48];
-        snprintf(chave, sizeof chave, "%s%02d-%08" PRIX64, E.e->sigla, v, plat_aleatorio() & 0xFFFFFFFFull);
-
-        pthread_mutex_lock(&E.mtx);
-        VEC_GARANTIR(E.ch, E.n_ch, E.cap_ch);
-        chave_t *c = &E.ch[E.n_ch++];
-        copiar(c->chave, sizeof c->chave, chave);
-        c->destino = v;
-        c->tipo    = tipo;
-        copiar(c->servico, sizeof c->servico, servico);
-        c->usada = 0;
-        c->mes   = E.mes;
-        salvar();
-        pthread_mutex_unlock(&E.mtx);
-
-        const municipio_info *dest = municipio_info_de(E.ie, v);
-        log_msg(L_INFO, "Rota (Dijkstra): %s = %d km. Chave de encaminhamento %s emitida.", texto_rota, dist[v], chave);
-        msg_set(r, "encontrado", "1");
-        msg_set_int(r, "destino", v);
-        msg_set(r, "destino_nome", dest->nome);
-        msg_set_int(r, "distancia_km", dist[v]);
-        msg_set(r, "rota", texto_rota);
-        msg_set(r, "chave", chave);
+    /* Escolhe o município mais perto que oferece o serviço. Não precisa
+     * olhar o estoque: todo município atende, mesmo acima da cota. */
+    int destino = 0;
+    for (int v = 1; v <= E.e->n_municipios; v++) {
+        if (v == origem || dist[v] == GRAFO_INFINITO) continue;
+        if (!municipio_oferece(municipio_info_de(E.ie, v), tipo, servico)) continue;
+        if (destino == 0 || dist[v] < dist[destino]) destino = v;
+    }
+    if (destino == 0) {
+        log_msg(L_AVISO, "Nenhum município de %s oferece %s (%s)", E.e->sigla, tipo_nome(tipo), servico);
+        msg_set(r, "encontrado", "0");
+        msg_set(r, "motivo", "nenhum município do estado oferece esse serviço");
         return 0;
     }
-    log_msg(L_AVISO, "Nenhum município de %s tem %s (%s) disponível", E.e->sigla, tipo_nome(tipo), servico);
-    msg_set(r, "encontrado", "0");
-    msg_set(r, "motivo", "nenhum município do estado com o serviço disponível");
-    return 0;
-}
 
-static int rpc_consumir_chave(const msg_t *a, msg_t *r)
-{
-    const char *chave   = msg_get_str(a, "chave", "");
-    int         mun     = (int)msg_get_int(a, "municipio", 0);
-    int         tipo    = tipo_de_texto(msg_get_str(a, "tipo_atendimento", ""));
-    const char *servico = msg_get_str(a, "servico", "");
-    const char *motivo  = "chave inexistente";
-    pthread_mutex_lock(&E.mtx);
-    for (int i = 0; i < E.n_ch; i++) {
-        chave_t *c = &E.ch[i];
-        if (strcmp(c->chave, chave) != 0) continue;
-        if (c->usada) motivo = "chave já utilizada";
-        else if (c->destino != mun) motivo = "chave emitida para outro município";
-        else if (c->tipo != tipo || !igual_sem_caixa(c->servico, servico)) motivo = "chave emitida para outro serviço";
-        else {
-            c->usada = 1;
-            motivo   = "";
-            salvar();
-        }
-        break;
+    /* monta o texto da rota, ex.: "Araguari -> Uberlândia" */
+    int  rota[MAX_MUNICIPIOS + 1];
+    int  nr = grafo_rota(ant, origem, destino, rota, MAX_MUNICIPIOS + 1);
+    char texto_rota[256] = "";
+    for (int j = 0; j < nr; j++) {
+        const municipio_info *mi = municipio_info_de(E.ie, rota[j]);
+        if (j > 0) strncat(texto_rota, " -> ", sizeof texto_rota - strlen(texto_rota) - 1);
+        strncat(texto_rota, mi->nome, sizeof texto_rota - strlen(texto_rota) - 1);
     }
-    pthread_mutex_unlock(&E.mtx);
-    msg_set(r, "aceita", *motivo ? "0" : "1");
-    msg_set(r, "motivo", motivo);
+
+    const municipio_info *dest = municipio_info_de(E.ie, destino);
+    log_msg(L_INFO, "Rota (Dijkstra): %s = %d km", texto_rota, dist[destino]);
+    msg_set(r, "encontrado", "1");
+    msg_set_int(r, "destino", destino);
+    msg_set(r, "destino_nome", dest->nome);
+    msg_set_int(r, "distancia_km", dist[destino]);
+    msg_set(r, "rota", texto_rota);
     return 0;
 }
 
@@ -570,16 +524,18 @@ static int rpc_status(const msg_t *a, msg_t *r)
     return 0;
 }
 
-static const rpc_procedimento PROCEDIMENTOS[] = {
-    { "estado.validar_cidadao",      rpc_validar_cidadao },
-    { "estado.notificar_atendimento", rpc_notificar_atendimento },
-    { "estado.indicar_municipio",    rpc_indicar_municipio },
-    { "estado.consumir_chave",       rpc_consumir_chave },
-    { "estado.listar_cidadaos",      rpc_listar_cidadaos },
-    { "estado.cadastrar_cidadao",    rpc_cadastrar_cidadao },
-    { "estado.status",               rpc_status },
-    { NULL, NULL }
-};
+/* Recebe as chamadas RPC dos municípios (e do painel) e chama a função certa. */
+static int despachar(const char *proc, const msg_t *a, msg_t *r)
+{
+    if (strcmp(proc, "estado.validar_cidadao") == 0) return rpc_validar_cidadao(a, r);
+    if (strcmp(proc, "estado.notificar_atendimento") == 0) return rpc_notificar_atendimento(a, r);
+    if (strcmp(proc, "estado.indicar_municipio") == 0) return rpc_indicar_municipio(a, r);
+    if (strcmp(proc, "estado.listar_cidadaos") == 0) return rpc_listar_cidadaos(a, r);
+    if (strcmp(proc, "estado.cadastrar_cidadao") == 0) return rpc_cadastrar_cidadao(a, r);
+    if (strcmp(proc, "estado.status") == 0) return rpc_status(a, r);
+    msg_setf(r, "rpc.erro", "procedimento desconhecido: %s", proc);
+    return -1;
+}
 
 /* ======================================================== Socket (com o Federal) */
 
@@ -659,26 +615,102 @@ static void sock_consultar_pendencias(sock_t s, const msg_t *q)
     free(copia);
 }
 
-typedef struct {
-    cota_ajuste a;
-    char        motivo[200];
-} ajuste_texto;
+/* Manda por RPC a cota do mês para os municípios que ainda não receberam.
+ * Quem estiver fora do ar fica marcado e recebe depois (thread_entregar_cotas).
+ * Se as duas chamarem ao mesmo tempo, o município ignora a cota repetida. */
+static int entregar_cotas(void)
+{
+    /* copia tudo com o mutex travado e solta antes dos RPCs */
+    pthread_mutex_lock(&E.mtx);
+    int            mes = E.mes;
+    cota_municipio cotas[MAX_MUNICIPIOS + 1];
+    bool           entregue[MAX_MUNICIPIOS + 1];
+    memcpy(cotas, E.cotas, sizeof cotas);
+    memcpy(entregue, E.cota_entregue, sizeof entregue);
+    int           n_aj = E.n_aj_mes;
+    ajuste_texto *aj   = xmalloc(sizeof *aj * (size_t)(n_aj ? n_aj : 1));
+    if (n_aj > 0) memcpy(aj, E.aj_mes, sizeof *aj * (size_t)n_aj);
+    pthread_mutex_unlock(&E.mtx);
+
+    int falhas = 0;
+    for (int mu = 1; mu <= E.e->n_municipios; mu++) {
+        if (entregue[mu]) continue;
+        /* junta os motivos dos ajustes deste município (aparecem no histórico dele) */
+        char motivos[64][200];
+        int  k = 0;
+        for (int i = 0; i < n_aj && k < 64; i++)
+            if (aj[i].a.municipio == mu) copiar(motivos[k++], sizeof motivos[0], aj[i].motivo);
+        int rc = stub_municipio_receber_cota(E.ie, mu, mes, cotas[mu].cota[TIPO_VACINA],
+                                             cotas[mu].cota[TIPO_CONSULTA], k, motivos);
+        if (rc == RPC_OK) {
+            pthread_mutex_lock(&E.mtx);
+            if (E.mes == mes) { /* só marca se o mês não virou no meio */
+                E.cota_entregue[mu] = true;
+                salvar();
+            }
+            pthread_mutex_unlock(&E.mtx);
+        } else {
+            falhas++;
+        }
+    }
+    free(aj);
+    return falhas;
+}
+
+static void *thread_entregar_cotas(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        plat_dormir_ms(3000);
+        bool falta = false;
+        pthread_mutex_lock(&E.mtx);
+        for (int mu = 1; mu <= E.e->n_municipios; mu++)
+            if (!E.cota_entregue[mu]) falta = true;
+        pthread_mutex_unlock(&E.mtx);
+        if (falta && entregar_cotas() == 0)
+            log_msg(L_OK, "Cotas atrasadas entregues: todos os municípios estão com a cota do mês");
+    }
+    return NULL;
+}
 
 static void sock_distribuir_cotas(sock_t s, const msg_t *q)
 {
     int mes   = (int)msg_get_int(q, "mes", 0);
-    int total[N_TIPOS] = { (int)msg_get_int(q, "vacina_total", 0), (int)msg_get_int(q, "consulta_total", 0) };
     int n_fed = (int)msg_get_int(q, "n", 0);
     int nmun  = E.e->n_municipios;
+    /* cota base de cada município: quem decide é o Federal */
+    int base[N_TIPOS];
+    base[TIPO_VACINA]   = (int)msg_get_int(q, "cota_vacina", CFG.cota[TIPO_VACINA]);
+    base[TIPO_CONSULTA] = (int)msg_get_int(q, "cota_consulta", CFG.cota[TIPO_CONSULTA]);
 
-    log_msg(L_COTA, "Mês %d: lote do Federal = %d vacinas e %d consultas (%d ajustes interestaduais)",
-            mes, total[0], total[1], n_fed);
+    log_msg(L_COTA, "Mês %d: lote do Federal = %lld vacinas e %lld consultas (%d ajustes interestaduais)",
+            mes, msg_get_int(q, "vacina_total", 0), msg_get_int(q, "consulta_total", 0), n_fed);
+
+    msg_t r;
+    msg_init(&r);
+    pthread_mutex_lock(&E.mtx);
+    if (mes <= E.mes) {
+        /* lote repetido (o Federal não recebeu nosso OK e mandou de novo) */
+        pthread_mutex_unlock(&E.mtx);
+        log_msg(L_AVISO, "Lote do mês %d já tinha sido aplicado; respondendo OK sem aplicar de novo", mes);
+        msg_set(&r, "tipo", "OK");
+        msg_enviar(s, &r);
+        msg_free(&r);
+        return;
+    }
 
     ajuste_texto *aj = NULL;
     int           n_aj = 0, cap_aj = 0;
 
     /* 1) ajustes interestaduais vindos do Federal (já dizem o município exato) */
     for (int i = 0; i < n_fed; i++) {
+        /* "lote" = mês em que o Federal mandou este ajuste pela primeira vez.
+         * Se esse mês já foi aplicado aqui, o ajuste é repetido: ignora. */
+        int lote = (int)msg_get_item_int(q, "aj", i, "lote", 0);
+        if (lote > 0 && lote <= E.mes) {
+            log_msg(L_AVISO, "Ajuste repetido do lote %d ignorado: %s", lote, msg_get_item(q, "aj", i, "motivo", ""));
+            continue;
+        }
         VEC_GARANTIR(aj, n_aj, cap_aj);
         ajuste_texto *x = &aj[n_aj++];
         x->a.municipio = (int)msg_get_item_int(q, "aj", i, "municipio", 0);
@@ -687,7 +719,6 @@ static void sock_distribuir_cotas(sock_t s, const msg_t *q)
         copiar(x->motivo, sizeof x->motivo, msg_get_item(q, "aj", i, "motivo", ""));
     }
 
-    pthread_mutex_lock(&E.mtx);
     int internas = E.n_pint;
     /* 2) compensações internas (resolvidas aqui, sem o Federal) */
     for (int i = 0; i < E.n_pint; i++) {
@@ -697,84 +728,67 @@ static void sock_distribuir_cotas(sock_t s, const msg_t *q)
         const municipio_info *mo = municipio_info_de(E.ie, p->mun_origem);
         const municipio_info *ma = municipio_info_de(E.ie, p->mun_atendeu);
 
+        /* -1 para o município de origem do cidadão */
         VEC_GARANTIR(aj, n_aj, cap_aj);
         ajuste_texto *x = &aj[n_aj++];
-        x->a = (cota_ajuste){ p->mun_origem, p->tipo, -1 };
+        x->a.municipio = p->mun_origem;
+        x->a.tipo      = p->tipo;
+        x->a.delta     = -1;
         snprintf(x->motivo, sizeof x->motivo, "-1 %s: cidadão %s foi atendido em %s/%s (mês %d)",
                  tipo_nome(p->tipo), idf, ma ? ma->nome : "?", E.e->sigla, p->mes);
 
+        /* +1 para o município que atendeu */
         VEC_GARANTIR(aj, n_aj, cap_aj);
         x = &aj[n_aj++];
-        x->a = (cota_ajuste){ p->mun_atendeu, p->tipo, +1 };
+        x->a.municipio = p->mun_atendeu;
+        x->a.tipo      = p->tipo;
+        x->a.delta     = +1;
         snprintf(x->motivo, sizeof x->motivo, "+1 %s: atendeu cidadão %s de %s/%s (mês %d)",
                  tipo_nome(p->tipo), idf, mo ? mo->nome : "?", E.e->sigla, p->mes);
     }
 
+    /* cotas_calcular() recebe só a parte numérica dos ajustes */
     cota_ajuste *simples = xmalloc(sizeof *simples * (size_t)(n_aj ? n_aj : 1));
     for (int i = 0; i < n_aj; i++) simples[i] = aj[i].a;
-    cotas_calcular(nmun, CFG.cota, simples, n_aj, E.cotas);
+    cotas_calcular(nmun, base, simples, n_aj, E.cotas);
     free(simples);
 
-    int distribuido[N_TIPOS] = { 0, 0 }, divida[N_TIPOS] = { 0, 0 };
-    for (int mu = 1; mu <= nmun; mu++)
-        for (int t = 0; t < N_TIPOS; t++) {
-            distribuido[t] += E.cotas[mu].cota[t];
-            divida[t] += E.cotas[mu].divida[t];
-        }
+    int distribuido[N_TIPOS] = { 0, 0 };
+    for (int mu = 1; mu <= nmun; mu++) {
+        distribuido[TIPO_VACINA] += E.cotas[mu].cota[TIPO_VACINA];
+        distribuido[TIPO_CONSULTA] += E.cotas[mu].cota[TIPO_CONSULTA];
+        E.cota_entregue[mu] = false;
+    }
     E.n_pint = 0;
     E.mes    = mes;
+    esquecer_eventos_antigos(mes);
+    free(E.aj_mes); /* troca os ajustes do mês anterior pelos deste mês */
+    E.aj_mes   = aj;
+    E.n_aj_mes = n_aj;
     salvar();
-    cota_municipio cotas[MAX_MUNICIPIOS + 1];
-    memcpy(cotas, E.cotas, sizeof cotas);
     pthread_mutex_unlock(&E.mtx);
 
-    log_msg(L_COTA, "Compensações internas aplicadas: %d. Distribuindo aos %d municípios via RPC...", internas, nmun);
-    for (int t = 0; t < N_TIPOS; t++)
-        if (distribuido[t] + divida[t] != total[t] && divida[t] == 0)
-            log_msg(L_AVISO, "Conferência: distribuído %d %s, lote do Federal %d", distribuido[t], tipo_nome(t), total[t]);
-
-    /* 3) envia a cota de cada município (RPC), com a explicação dos ajustes */
-    int falhas = 0;
-    for (int mu = 1; mu <= nmun; mu++) {
-        char motivos[64][200];
-        int  k = 0;
-        for (int i = 0; i < n_aj && k < 64; i++)
-            if (aj[i].a.municipio == mu) copiar(motivos[k++], sizeof motivos[0], aj[i].motivo);
-        if (stub_municipio_receber_cota(E.ie, mu, mes, cotas[mu].cota[TIPO_VACINA], cotas[mu].cota[TIPO_CONSULTA],
-                                        k, motivos) != RPC_OK)
-            falhas++;
-    }
-    free(aj);
-
-    msg_t r;
-    msg_init(&r);
-    msg_set(&r, "tipo", falhas ? "OK_PARCIAL" : "OK");
+    /* Responde ao Federal já aqui, logo depois de gravar. Se respondesse só
+     * depois de falar com os 10 municípios, o Federal poderia desistir de
+     * esperar e mandar os mesmos ajustes de novo no mês seguinte. */
+    msg_set(&r, "tipo", "OK");
     msg_set_int(&r, "distribuido_vacina", distribuido[TIPO_VACINA]);
     msg_set_int(&r, "distribuido_consulta", distribuido[TIPO_CONSULTA]);
     msg_set_int(&r, "compensacoes_internas", internas);
-    msg_set_int(&r, "falhas", falhas);
     msg_enviar(s, &r);
     msg_free(&r);
-    log_msg(falhas ? L_AVISO : L_OK, "Mês %d distribuído: %d vacinas e %d consultas%s", mes,
-            distribuido[TIPO_VACINA], distribuido[TIPO_CONSULTA], falhas ? " (alguns municípios não responderam)" : "");
+
+    log_msg(L_COTA, "Compensações internas aplicadas: %d. Distribuindo aos %d municípios via RPC...", internas, nmun);
+    int falhas = entregar_cotas();
+    if (falhas > 0)
+        log_msg(L_AVISO, "Mês %d: %d município(s) fora do ar; a cota deles será reenviada quando voltarem", mes, falhas);
+    else
+        log_msg(L_OK, "Mês %d distribuído: %d vacinas e %d consultas", mes, distribuido[TIPO_VACINA],
+                distribuido[TIPO_CONSULTA]);
 }
 
-static void sock_encaminhar_notificacao(sock_t s, const msg_t *q)
+static void tratar_socket(sock_t s)
 {
-    int         mun   = (int)msg_get_int(q, "mun_origem", 0);
-    const char *texto = msg_get_str(q, "texto", "");
-    log_msg(L_INFO, "Aviso de atendimento de cidadão nosso em outro estado: %s", texto);
-    int rc = municipio_info_de(E.ie, mun) ? stub_municipio_registrar_historico(E.ie, mun, texto) : RPC_ERRO_REMOTO;
-    msg_t r;
-    msg_init(&r);
-    msg_set(&r, "tipo", rc == RPC_OK ? "OK" : "ERRO");
-    msg_enviar(s, &r);
-    msg_free(&r);
-}
-
-static void tratar_socket(sock_t s, void *ctx)
-{
-    (void)ctx;
     msg_t q;
     msg_init(&q);
     if (msg_receber(s, &q) == 0) {
@@ -784,8 +798,6 @@ static void tratar_socket(sock_t s, void *ctx)
             sock_consultar_pendencias(s, &q);
         } else if (strcmp(tipo, "DISTRIBUIR_COTAS") == 0) {
             sock_distribuir_cotas(s, &q);
-        } else if (strcmp(tipo, "ENCAMINHAR_NOTIFICACAO") == 0) {
-            sock_encaminhar_notificacao(s, &q);
         } else if (strcmp(tipo, "VALIDAR_CIDADAO") == 0) {
             msg_t r;
             msg_init(&r);
@@ -859,29 +871,32 @@ int main(int argc, char **argv)
     snprintf(arq_log, sizeof arq_log, "logs/ESTADO-%s.log", E.e->sigla);
     snprintf(E.arq_estado, sizeof E.arq_estado, "dados/estado_%s.txt", E.e->sigla);
     snprintf(E.arq_cadastro, sizeof E.arq_cadastro, "dados/cadastro_%s.txt", E.e->sigla);
-    log_iniciar(E.nome, COR_ESTADO, !quieto, arq_log, limpar);
+    log_iniciar(E.nome, !quieto, arq_log, limpar);
     rpc_definir_identidade(E.nome);
 
     if (limpar) {
         plat_remover(E.arq_estado);
         plat_remover(E.arq_cadastro);
     }
+    /* antes do primeiro mês não há cota para entregar */
+    for (int mu = 1; mu <= E.e->n_municipios; mu++) E.cota_entregue[mu] = true;
     pthread_mutex_lock(&E.mtx);
     carregar_ou_gerar_cadastro();
     carregar_estado();
     pthread_mutex_unlock(&E.mtx);
 
-    if (rpc_servidor_iniciar(CFG.escuta, CFG.estado_rpc[E.ie].porta, PROCEDIMENTOS) != 0) {
+    if (rpc_servidor_iniciar(CFG.escuta, CFG.estado_rpc[E.ie].porta, despachar) != 0) {
         log_msg(L_ERRO, "Não foi possível abrir a porta RPC %d", CFG.estado_rpc[E.ie].porta);
         return 1;
     }
-    if (net_servidor_iniciar(CFG.escuta, CFG.estado_socket[E.ie].porta, tratar_socket, NULL) != 0) {
+    if (net_servidor_iniciar(CFG.escuta, CFG.estado_socket[E.ie].porta, tratar_socket) != 0) {
         log_msg(L_ERRO, "Não foi possível abrir a porta Socket %d", CFG.estado_socket[E.ie].porta);
         return 1;
     }
     log_msg(L_OK, "%s (%s) no ar | Socket porta %d (Federal) | RPC porta %d (municípios) | %d municípios",
             E.e->nome, E.e->sigla, CFG.estado_socket[E.ie].porta, CFG.estado_rpc[E.ie].porta, E.e->n_municipios);
     plat_thread(thread_registrar, NULL);
+    plat_thread(thread_entregar_cotas, NULL);
 
     for (;;) plat_dormir_ms(60000);
     return 0;

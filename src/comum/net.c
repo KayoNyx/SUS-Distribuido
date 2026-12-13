@@ -184,20 +184,18 @@ bool net_porta_ativa(const char *host, int porta)
 typedef struct {
     sock_t       escuta;
     net_tratador tratador;
-    void        *ctx;
 } servidor_t;
 
 typedef struct {
     sock_t       cliente;
     net_tratador tratador;
-    void        *ctx;
 } conexao_t;
 
 static void *thread_conexao(void *arg)
 {
     conexao_t *c = arg;
     net_timeout(c->cliente, 30000);
-    c->tratador(c->cliente, c->ctx);
+    c->tratador(c->cliente);
     net_fechar(c->cliente);
     free(c);
     return NULL;
@@ -215,7 +213,6 @@ static void *thread_aceitar(void *arg)
         conexao_t *c = xmalloc(sizeof *c);
         c->cliente  = cli;
         c->tratador = srv->tratador;
-        c->ctx      = srv->ctx;
         if (plat_thread(thread_conexao, c) != 0) {
             net_fechar(cli);
             free(c);
@@ -224,7 +221,7 @@ static void *thread_aceitar(void *arg)
     return NULL;
 }
 
-int net_servidor_iniciar(const char *host, int porta, net_tratador tratador, void *ctx)
+int net_servidor_iniciar(const char *host, int porta, net_tratador tratador)
 {
     sock_t s = SOCK_INVALIDO;
     /* Tenta por alguns segundos: a porta pode estar sendo liberada por um
@@ -237,7 +234,6 @@ int net_servidor_iniciar(const char *host, int porta, net_tratador tratador, voi
     servidor_t *srv = xmalloc(sizeof *srv);
     srv->escuta   = s;
     srv->tratador = tratador;
-    srv->ctx      = ctx;
     if (plat_thread(thread_aceitar, srv) != 0) {
         net_fechar(s);
         free(srv);

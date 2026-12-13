@@ -23,7 +23,9 @@ int socket_requisicao(const char *destino, const char *host, int porta,
 {
     log_msg(L_SOCKET, "-> %s  %s", destino, msg_get_str(req, "tipo", "?"));
     msg_limpar(res);
-    sock_t s = net_conectar(host, porta, timeout_ms < 2000 ? timeout_ms : 2000);
+    int espera_conexao = 2000; /* para conectar basta pouco tempo; o resto é para a resposta */
+    if (timeout_ms < espera_conexao) espera_conexao = timeout_ms;
+    sock_t s = net_conectar(host, porta, espera_conexao);
     if (s == SOCK_INVALIDO) {
         log_msg(L_ERRO, "Socket: %s indisponível (%s:%d)", destino, host, porta);
         return -1;
@@ -121,27 +123,8 @@ int stub_estado_indicar_municipio(int ie, int municipio, int tipo, const char *s
         out->distancia_km = (int)msg_get_int(&r, "distancia_km", 0);
         copiar(out->destino_nome, sizeof out->destino_nome, msg_get_str(&r, "destino_nome", ""));
         copiar(out->rota, sizeof out->rota, msg_get_str(&r, "rota", ""));
-        copiar(out->chave, sizeof out->chave, msg_get_str(&r, "chave", ""));
         copiar(out->motivo, sizeof out->motivo, msg_get_str(&r, "motivo", ""));
     }
-    msg_free(&a);
-    msg_free(&r);
-    return rc;
-}
-
-int stub_estado_consumir_chave(int ie, const char *chave, int municipio, int tipo, const char *servico,
-                               bool *aceita, char *motivo, size_t n_motivo)
-{
-    msg_t a, r;
-    msg_init(&a);
-    msg_init(&r);
-    msg_set(&a, "chave", chave);
-    msg_set_int(&a, "municipio", municipio);
-    msg_set(&a, "tipo_atendimento", tipo_nome(tipo));
-    msg_set(&a, "servico", servico);
-    int rc = chamar_estado(ie, "estado.consumir_chave", &a, &r);
-    *aceita = rc == RPC_OK && msg_get_int(&r, "aceita", 0) == 1;
-    copiar(motivo, n_motivo, msg_get_str(&r, "motivo", rc == RPC_OK ? "" : "Estado indisponível"));
     msg_free(&a);
     msg_free(&r);
     return rc;

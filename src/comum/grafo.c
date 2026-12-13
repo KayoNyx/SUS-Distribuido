@@ -22,7 +22,11 @@ void grafo_dijkstra(const estado_info *e, int origem, int dist[], int anterior[]
         /* relaxa as estradas que saem de u (o grafo é não direcionado) */
         for (int i = 0; i < e->n_estradas; i++) {
             const estrada_info *s = &e->estradas[i];
-            int vizinho = s->a == u ? s->b : s->b == u ? s->a : 0;
+            int vizinho = 0;
+            if (s->a == u)
+                vizinho = s->b;
+            else if (s->b == u)
+                vizinho = s->a;
             if (vizinho < 1 || vizinho > n || visitado[vizinho]) continue;
             if (dist[u] + s->km < dist[vizinho]) {
                 dist[vizinho]     = dist[u] + s->km;

@@ -8,6 +8,7 @@
 static char             g_identidade[48] = "?";
 static pthread_mutex_t  g_mtx_id = PTHREAD_MUTEX_INITIALIZER;
 static long long        g_proximo_id = 1;
+static rpc_despachante  g_despachar = NULL; /* cada processo tem um só servidor RPC */
 
 void rpc_definir_identidade(const char *nome)
 {
@@ -16,9 +17,8 @@ void rpc_definir_identidade(const char *nome)
 
 /* ------------------------------------------------------------ servidor */
 
-static void tratar_chamada(sock_t cliente, void *ctx)
+static void tratar_chamada(sock_t cliente)
 {
-    const rpc_procedimento *tabela = ctx;
     msg_t req, res;
     msg_init(&req);
     msg_init(&res);
@@ -28,16 +28,9 @@ static void tratar_chamada(sock_t cliente, void *ctx)
         const char *origem    = msg_get_str(&req, "rpc.origem", "?");
         bool        silencioso = msg_get_int(&req, "rpc.silencioso", 0) == 1;
 
-        const rpc_procedimento *p = NULL;
-        for (int i = 0; tabela[i].nome; i++)
-            if (strcmp(tabela[i].nome, proc) == 0) p = &tabela[i];
-
         if (!silencioso) log_msg(L_RPC, "<- %s chamou %s()", origem, proc);
 
-        if (!p) {
-            msg_set(&res, "rpc.status", "ERRO");
-            msg_setf(&res, "rpc.erro", "procedimento desconhecido: %s", proc);
-        } else if (p->funcao(&req, &res) == 0) {
+        if (g_despachar(proc, &req, &res) == 0) {
             msg_set(&res, "rpc.status", "OK");
         } else {
             msg_set(&res, "rpc.status", "ERRO");
@@ -50,9 +43,10 @@ static void tratar_chamada(sock_t cliente, void *ctx)
     msg_free(&res);
 }
 
-int rpc_servidor_iniciar(const char *host, int porta, const rpc_procedimento *tabela)
+int rpc_servidor_iniciar(const char *host, int porta, rpc_despachante despachar)
 {
-    return net_servidor_iniciar(host, porta, tratar_chamada, (void *)tabela);
+    g_despachar = despachar;
+    return net_servidor_iniciar(host, porta, tratar_chamada);
 }
 
 /* ------------------------------------------------------------ cliente */
@@ -75,7 +69,9 @@ static int chamar(const char *destino, const char *host, int porta, const char *
 
     msg_limpar(res);
     int    rc = RPC_FALHA_REDE;
-    sock_t s  = net_conectar(host, porta, timeout_ms < 2000 ? timeout_ms : 2000);
+    int espera_conexao = 2000; /* para conectar basta pouco tempo; o resto é para a resposta */
+    if (timeout_ms < espera_conexao) espera_conexao = timeout_ms;
+    sock_t s = net_conectar(host, porta, espera_conexao);
     if (s != SOCK_INVALIDO) {
         net_timeout(s, timeout_ms);
         if (msg_enviar(s, &req) == 0 && msg_receber(s, res) == 0) {

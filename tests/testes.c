@@ -24,19 +24,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int  total, falhas;
-static bool cores;
+static int total, falhas;
 
-#define CHECAR(cond, desc)                                                                          \
-    do {                                                                                            \
-        total++;                                                                                    \
-        if (cond) printf("  %s[ OK ]%s %s\n", cores ? "\x1b[32m" : "", cores ? "\x1b[0m" : "", desc); \
-        else {                                                                                      \
-            falhas++;                                                                               \
-            printf("  %s[FALHOU]%s %s  (%s:%d)\n", cores ? "\x1b[1;31m" : "", cores ? "\x1b[0m" : "", \
-                   desc, __FILE__, __LINE__);                                                       \
-        }                                                                                           \
-    } while (0)
+static void CHECAR(bool ok, const char *desc)
+{
+    total++;
+    if (ok) {
+        printf("  [ OK ] %s\n", desc);
+    } else {
+        falhas++;
+        printf("  [FALHOU] %s\n", desc);
+    }
+}
 
 /* ------------------------------------------------------------------ ID */
 static void teste_ids(void)
@@ -82,7 +81,7 @@ static void teste_cpf(void)
     CHECAR(!cpf_valido("111.111.111-11"), "dígitos todos iguais são rejeitados");
     CHECAR(!cpf_valido("123"), "tamanho errado é rejeitado");
     bool todos = true;
-    for (uint64_t s = 1; s < 500; s++) {
+    for (unsigned s = 1; s < 500; s++) {
         char c[12];
         cpf_gerar(s, c);
         if (!cpf_valido(c)) todos = false;
@@ -206,9 +205,8 @@ static void teste_grafo(void)
 }
 
 /* ------------------------------------------------------------------ rede */
-static void eco(sock_t s, void *ctx)
+static void eco(sock_t s)
 {
-    (void)ctx;
     msg_t m;
     msg_init(&m);
     if (msg_receber(s, &m) == 0) {
@@ -231,7 +229,13 @@ static int rpc_falhar(const msg_t *a, msg_t *r)
     return -1;
 }
 
-static const rpc_procedimento TABELA[] = { { "teste.somar", rpc_somar }, { "teste.falhar", rpc_falhar }, { NULL, NULL } };
+static int despachar(const char *proc, const msg_t *a, msg_t *r)
+{
+    if (strcmp(proc, "teste.somar") == 0) return rpc_somar(a, r);
+    if (strcmp(proc, "teste.falhar") == 0) return rpc_falhar(a, r);
+    msg_setf(r, "rpc.erro", "procedimento desconhecido: %s", proc);
+    return -1;
+}
 
 static void *servidor_ipc(void *arg)
 {
@@ -254,7 +258,7 @@ static void teste_rede(void)
     printf("\nSocket TCP, RPC e IPC\n");
     int base = 19000 + (plat_pid() % 500) * 2;
 
-    CHECAR(net_servidor_iniciar("127.0.0.1", base, eco, NULL) == 0, "servidor Socket TCP abre a porta");
+    CHECAR(net_servidor_iniciar("127.0.0.1", base, eco) == 0, "servidor Socket TCP abre a porta");
     sock_t s = net_conectar("127.0.0.1", base, 2000);
     msg_t  q, r;
     msg_init(&q);
@@ -270,7 +274,7 @@ static void teste_rede(void)
     net_fechar(s);
     CHECAR(net_conectar("127.0.0.1", base + 1, 500) == SOCK_INVALIDO, "conectar em porta sem servidor falha rápido (sem travar)");
 
-    CHECAR(rpc_servidor_iniciar("127.0.0.1", base + 1, TABELA) == 0, "servidor RPC registra a tabela de procedimentos");
+    CHECAR(rpc_servidor_iniciar("127.0.0.1", base + 1, despachar) == 0, "servidor RPC abre a porta");
     msg_limpar(&q);
     msg_set_int(&q, "x", 40);
     msg_set_int(&q, "y", 2);
@@ -306,11 +310,10 @@ static void teste_rede(void)
 int main(void)
 {
     plat_preparar_console();
-    cores = plat_eh_terminal();
     plat_ir_para_raiz_do_projeto();
     config_carregar();
     net_iniciar();
-    log_iniciar("TESTES", COR_DEMO, false, NULL, false);
+    log_iniciar("TESTES", false, NULL, false);
     printf("==== Testes automatizados - SUS Distribuído ====\n");
     teste_ids();
     teste_cpf();

@@ -94,13 +94,15 @@ Outros comandos do painel: `estoques`, `status`, `historico MG 2`, `cadastrar GO
 | 1 | Mês 1 | O Federal envia 500 vacinas e 500 consultas a cada estado, e cada município recebe 50 e 50. |
 | Caso 1 | Cidadão de Araguari vacinado em Araguari | Atendimento **local**: o estoque cai para 49. |
 | Caso 2 | Cidadão de Uberlândia vacinado em Araguari | **Compensação interna**: no mês 2, Uberlândia recebe 49 e Araguari 51. Os dois estados respondem **LIMPO** ao Federal. |
-| Caso 3 | Cidadão de Itumbiara/GO atendido em Uberlândia/MG | **Compensação interestadual**: MG responde **COM_PENDENCIAS (1)**. No mês 3, GO recebe 499 consultas e MG 501, Itumbiara recebe 49 e Uberlândia 51. Itumbiara é avisada pelo caminho MG → Federal → GO. |
-| Caso 4 | Cardiologia em Araguari, que não oferece | O Estado calcula a rota pelo **grafo (Dijkstra)**, indica Uberlândia (35 km) e emite uma **chave de encaminhamento**. |
+| Caso 3 | Cidadão de Itumbiara/GO atendido em Uberlândia/MG | **Compensação interestadual**: MG responde **COM_PENDENCIAS (1)**. No mês 3, GO recebe 499 consultas e MG 501, Itumbiara recebe 49 e Uberlândia 51. Itumbiara fica sabendo pelo ajuste que chega junto com a cota do mês 3. |
+| Caso 4 | Cardiologia em Araguari, que não oferece | O Estado calcula a rota pelo **grafo (Dijkstra)**, indica Uberlândia (35 km), e o cidadão é atendido lá. |
 | Caso 5 | Cadastro de um novo cidadão | O **ID de 64 bits** é gerado pelo Estado. CPF repetido é recusado. |
+| Caso 5b | Goiânia gasta toda a cota de vacinas | O município **continua atendendo** acima da cota (o estoque fica negativo). No mês seguinte ele volta à cota normal. |
 | Caso 6 | CPF errado ou estado fora da federação | O pedido é recusado sem gastar estoque. |
 | Caso 7 | Processo de Araguari derrubado e religado | O estoque é recuperado do disco (**persistência**). |
 | Caso 8 | Estado de MG derrubado durante um atendimento | O município atende mesmo assim e **guarda o aviso** (*store-and-forward*). Quando o Estado volta, o aviso é entregue e a compensação acontece. |
 | Final | Mês 4 | Os números batem e o **total nacional se conserva** (1.000 vacinas e 1.000 consultas). |
+| Caso 9 | Itumbiara fora do ar na virada do mês | O Estado guarda que a cota não foi entregue e **reenvia** quando o município volta. |
 
 ---
 
@@ -185,7 +187,7 @@ sus-distribuido/
 │       ├── grafo.c/h        Dijkstra para achar o município mais próximo
 │       ├── dados.c/h        estados, municípios, serviços oferecidos e estradas
 │       ├── config.c/h       leitura do rede.conf
-│       ├── log.c/h          logs coloridos (tela e logs/*.log)
+│       ├── log.c/h          logs (tela e logs/*.log)
 │       ├── acesso.c/h       funções usadas pelo painel, pelo cidadão e pela demo
 │       └── processo.c/h     inicia e encerra processos (demo)
 ├── tests/testes.c           testes unitários

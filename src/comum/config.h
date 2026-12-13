@@ -2,8 +2,6 @@
  * config.h - Endereços de rede e cotas, lidos de config/rede.conf.
  *
  * Para rodar em máquinas diferentes basta trocar os "host" do arquivo.
- * A variável de ambiente SUS_PORTA_OFFSET soma um valor a todas as portas
- * (os testes automáticos usam isso para não conflitar com a demonstração).
  */
 #ifndef SUS_CONFIG_H
 #define SUS_CONFIG_H
@@ -19,7 +17,6 @@ typedef struct {
     endereco_t federal;
     char       escuta[64]; /* endereço onde os servidores escutam (127.0.0.1 ou 0.0.0.0) */
     int        cota[N_TIPOS];
-    int        offset;
     endereco_t estado_socket[MAX_ESTADOS];
     endereco_t estado_rpc[MAX_ESTADOS];
     char       municipio_host[MAX_ESTADOS][64];

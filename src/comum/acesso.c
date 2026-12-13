@@ -18,8 +18,7 @@ static int pedido_ipc(int ie, int mun, const msg_t *q, msg_t *res)
     return rc;
 }
 
-int acesso_atender(int ie, int mun, const char *id, const char *cpf, int tipo, const char *servico,
-                   const char *chave, msg_t *res)
+int acesso_atender(int ie, int mun, const char *id, const char *cpf, int tipo, const char *servico, msg_t *res)
 {
     msg_t q;
     msg_init(&q);
@@ -28,7 +27,6 @@ int acesso_atender(int ie, int mun, const char *id, const char *cpf, int tipo, c
     msg_set(&q, "cpf", cpf);
     msg_set(&q, "tipo_atendimento", tipo_nome(tipo));
     msg_set(&q, "servico", servico);
-    if (chave && *chave) msg_set(&q, "chave", chave);
     int rc = pedido_ipc(ie, mun, &q, res);
     msg_free(&q);
     return rc;
@@ -105,18 +103,18 @@ static void imprimir_coluna(const char *texto, int largura)
 
 void acesso_imprimir_estoques(const int destaque_ie[], const int destaque_mun[], int n_destaques)
 {
-    int  max_mun = 0, mes = 0;
-    bool cor     = plat_eh_terminal();
+    int max_mun = 0, mes = 0;
     for (int ie = 0; ie < N_ESTADOS; ie++)
         if (ESTADOS[ie].n_municipios > max_mun) max_mun = ESTADOS[ie].n_municipios;
 
-    int est[MAX_ESTADOS][MAX_MUNICIPIOS + 1][N_TIPOS];
-    int total[MAX_ESTADOS][N_TIPOS] = { { 0 } };
+    int  est[MAX_ESTADOS][MAX_MUNICIPIOS + 1][N_TIPOS];
+    bool fora_do_ar[MAX_ESTADOS][MAX_MUNICIPIOS + 1];
+    int  total[MAX_ESTADOS][N_TIPOS] = { { 0 } };
     for (int ie = 0; ie < N_ESTADOS; ie++)
         for (int m = 1; m <= ESTADOS[ie].n_municipios; m++) {
             int mm = 0;
-            if (acesso_estoque(ie, m, &mm, est[ie][m]) != 0) est[ie][m][0] = est[ie][m][1] = -1;
-            else {
+            fora_do_ar[ie][m] = acesso_estoque(ie, m, &mm, est[ie][m]) != 0;
+            if (!fora_do_ar[ie][m]) {
                 if (mm > mes) mes = mm;
                 for (int t = 0; t < N_TIPOS; t++) total[ie][t] += est[ie][m][t];
             }
@@ -139,14 +137,15 @@ void acesso_imprimir_estoques(const int destaque_ie[], const int destaque_mun[],
         for (int ie = 0; ie < N_ESTADOS; ie++) {
             char nome[80];
             nome_municipio(ie, m, nome, sizeof nome);
+            /* os municípios citados no passo da demo ganham um "*" na frente */
             bool destaque = false;
             for (int d = 0; d < n_destaques; d++)
-                if (cor && destaque_ie[d] == ie && destaque_mun[d] == m) destaque = true;
-            if (destaque) fputs("\x1b[1;93m", stdout);
-            imprimir_coluna(nome, 28);
-            if (est[ie][m][0] < 0) printf("%19s", "(fora do ar)");
+                if (destaque_ie[d] == ie && destaque_mun[d] == m) destaque = true;
+            if (destaque) printf("* ");
+            else printf("  ");
+            imprimir_coluna(nome, 26);
+            if (fora_do_ar[ie][m]) printf("%19s", "(fora do ar)");
             else printf("%8d%11d", est[ie][m][0], est[ie][m][1]);
-            if (destaque) fputs("\x1b[0m", stdout);
             if (ie + 1 < N_ESTADOS) printf("  |  ");
         }
         printf("\n");

@@ -43,7 +43,7 @@ void        msg_free(msg_t *m);
 void        msg_copiar(msg_t *destino, const msg_t *origem); /* acrescenta campos */
 
 void        msg_set(msg_t *m, const char *chave, const char *valor);
-void        msg_setf(msg_t *m, const char *chave, const char *fmt, ...) SUS_FMT(3, 4);
+void        msg_setf(msg_t *m, const char *chave, const char *fmt, ...);
 void        msg_set_int(msg_t *m, const char *chave, long long v);
 void        msg_set_u64(msg_t *m, const char *chave, uint64_t v);
 
@@ -54,7 +54,7 @@ uint64_t    msg_get_u64(const msg_t *m, const char *chave, uint64_t padrao);
 
 /* Campos de listas: prefixo.indice.campo */
 void        msg_set_item(msg_t *m, const char *prefixo, int i, const char *campo, const char *valor);
-void        msg_setf_item(msg_t *m, const char *prefixo, int i, const char *campo, const char *fmt, ...) SUS_FMT(5, 6);
+void        msg_setf_item(msg_t *m, const char *prefixo, int i, const char *campo, const char *fmt, ...);
 const char *msg_get_item(const msg_t *m, const char *prefixo, int i, const char *campo, const char *padrao);
 long long   msg_get_item_int(const msg_t *m, const char *prefixo, int i, const char *campo, long long padrao);
 

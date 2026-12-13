@@ -44,11 +44,9 @@ int config_carregar(void)
         rc = -1;
     }
 
-    const char *off = getenv("SUS_PORTA_OFFSET");
-    CFG.offset = off ? atoi(off) : 0;
 
     ler_texto(&m, "federal.host", CFG.federal.host, sizeof CFG.federal.host, "127.0.0.1");
-    CFG.federal.porta = (int)msg_get_int(&m, "federal.porta", 5000) + CFG.offset;
+    CFG.federal.porta = (int)msg_get_int(&m, "federal.porta", 5000);
     ler_texto(&m, "escuta.host", CFG.escuta, sizeof CFG.escuta, "127.0.0.1");
     CFG.cota[TIPO_VACINA]   = (int)msg_get_int(&m, "cota.vacina", 50);
     CFG.cota[TIPO_CONSULTA] = (int)msg_get_int(&m, "cota.consulta", 50);
@@ -60,13 +58,13 @@ int config_carregar(void)
         ler_texto(&m, k, CFG.estado_socket[i].host, sizeof CFG.estado_socket[i].host, "127.0.0.1");
         copiar(CFG.estado_rpc[i].host, sizeof CFG.estado_rpc[i].host, CFG.estado_socket[i].host);
         snprintf(k, sizeof k, "estado.%s.porta_socket", uf);
-        CFG.estado_socket[i].porta = (int)msg_get_int(&m, k, 5101 + i) + CFG.offset;
+        CFG.estado_socket[i].porta = (int)msg_get_int(&m, k, 5101 + i);
         snprintf(k, sizeof k, "estado.%s.porta_rpc", uf);
-        CFG.estado_rpc[i].porta = (int)msg_get_int(&m, k, 6101 + i) + CFG.offset;
+        CFG.estado_rpc[i].porta = (int)msg_get_int(&m, k, 6101 + i);
         snprintf(k, sizeof k, "municipio.%s.host", uf);
         ler_texto(&m, k, CFG.municipio_host[i], sizeof CFG.municipio_host[i], "127.0.0.1");
         snprintf(k, sizeof k, "municipio.%s.porta_base", uf);
-        CFG.municipio_porta_base[i] = (int)msg_get_int(&m, k, 7100 + 100 * i) + CFG.offset;
+        CFG.municipio_porta_base[i] = (int)msg_get_int(&m, k, 7100 + 100 * i);
     }
     msg_free(&m);
     return rc;
@@ -82,5 +80,5 @@ endereco_t config_municipio(int indice_estado, int codigo)
 
 void config_nome_pipe(int indice_estado, int codigo, char *buf, size_t n)
 {
-    snprintf(buf, n, "sus_%d_%s_%02d", CFG.offset, ESTADOS[indice_estado].sigla, codigo);
+    snprintf(buf, n, "sus_%s_%02d", ESTADOS[indice_estado].sigla, codigo);
 }

@@ -44,7 +44,6 @@ static struct {
 
 /* ------------------------------------------------------------ persistência */
 
-static void hist_add(const char *fmt, ...) SUS_FMT(1, 2);
 static void hist_add(const char *fmt, ...) /* chamar com M.mtx travado */
 {
     if (M.n_hist == MAX_HIST) {
@@ -173,6 +172,13 @@ static int rpc_receber_cota(const msg_t *a, msg_t *r)
     int n   = (int)msg_get_int(a, "n", 0);
 
     pthread_mutex_lock(&M.mtx);
+    /* O Estado reenvia a cota se não recebeu a resposta. Se ela já chegou
+     * antes, não pode zerar de novo o estoque do mês (perderia os gastos). */
+    if (mes <= M.mes) {
+        pthread_mutex_unlock(&M.mtx);
+        log_msg(L_INFO, "Cota do mês %d já tinha sido recebida (reenvio ignorado)", mes);
+        return 0;
+    }
     M.mes                    = mes;
     M.estoque[TIPO_VACINA]   = v; /* a cota é mensal: o saldo do mês anterior não acumula */
     M.estoque[TIPO_CONSULTA] = c;
@@ -213,16 +219,18 @@ static int rpc_consultar_estoque(const msg_t *a, msg_t *r)
     return 0;
 }
 
-static const rpc_procedimento PROCEDIMENTOS[] = {
-    { "municipio.receber_cota",        rpc_receber_cota },
-    { "municipio.registrar_historico", rpc_registrar_historico },
-    { "municipio.consultar_estoque",   rpc_consultar_estoque },
-    { NULL, NULL }
-};
+/* Recebe as chamadas RPC do Estado (e do painel) e chama a função certa. */
+static int despachar(const char *proc, const msg_t *a, msg_t *r)
+{
+    if (strcmp(proc, "municipio.receber_cota") == 0) return rpc_receber_cota(a, r);
+    if (strcmp(proc, "municipio.registrar_historico") == 0) return rpc_registrar_historico(a, r);
+    if (strcmp(proc, "municipio.consultar_estoque") == 0) return rpc_consultar_estoque(a, r);
+    msg_setf(r, "rpc.erro", "procedimento desconhecido: %s", proc);
+    return -1;
+}
 
 /* ------------------------------------------------------------ atendimento */
 
-static void responder(msg_t *r, const char *status, const char *fmt, ...) SUS_FMT(3, 4);
 static void responder(msg_t *r, const char *status, const char *fmt, ...)
 {
     char texto[512];
@@ -244,11 +252,9 @@ static void atender(const msg_t *q, msg_t *r)
     const char *id_txt  = msg_get_str(q, "id", "");
     const char *cpf     = msg_get_str(q, "cpf", "");
     const char *servico = msg_get_str(q, "servico", "");
-    const char *chave   = msg_get_str(q, "chave", "");
     int         tipo    = tipo_de_texto(msg_get_str(q, "tipo_atendimento", ""));
 
-    log_msg(L_IPC, "<- pedido de atendimento: %s (%s), cidadão ID %s",
-            tipo >= 0 ? tipo_nome(tipo) : "?", servico, id_txt);
+    log_msg(L_IPC, "<- pedido de atendimento: %s (%s), cidadão ID %s", tipo_nome(tipo), servico, id_txt);
 
     uint64_t id;
     if (tipo < 0 || id_de_texto(id_txt, &id) != 0) {
@@ -287,66 +293,67 @@ static void atender(const msg_t *q, msg_t *r)
     else
         log_msg(L_AVISO, "Cadastro indisponível agora: atendimento segue (acesso universal), validação pendente");
 
-    /* 3) Chave de encaminhamento (se o cidadão veio indicado por outro município) */
-    if (*chave) {
-        bool aceita;
-        char motivo[160];
-        stub_estado_consumir_chave(M.ie, chave, M.codigo, tipo, servico, &aceita, motivo, sizeof motivo);
-        if (aceita) log_msg(L_OK, "Chave de encaminhamento %s aceita", chave);
-        else log_msg(L_AVISO, "Chave %s não aceita (%s); atendimento segue normalmente", chave, motivo);
-    }
-
-    /* 4) Serviço disponível aqui? */
-    bool oferece = municipio_oferece(M.mun, tipo, servico);
-    pthread_mutex_lock(&M.mtx);
-    bool tem_estoque = oferece && M.estoque[tipo] > 0;
-    evento_t ev;
-    memset(&ev, 0, sizeof ev);
-    if (tem_estoque) {
-        M.estoque[tipo]--;
-        M.atendidos[tipo]++;
-        M.seq++;
-        snprintf(ev.evento, sizeof ev.evento, "%s-%02d-M%d-%04d", M.est->sigla, M.codigo, M.mes, M.seq);
-        copiar(ev.cidadao, sizeof ev.cidadao, id_txt);
-        ev.tipo = tipo;
-        copiar(ev.servico, sizeof ev.servico, servico);
-        ev.mes         = M.mes;
-        ev.uf_atendeu  = M.est->codigo;
-        ev.mun_atendeu = M.codigo;
-        hist_add("Mês %d: %s (%s) para cidadão %s %s", M.mes, tipo_nome(tipo), servico, idf,
-                 local ? "local" : "de fora");
-        if (!local) {
-            VEC_GARANTIR(M.fila, M.n_fila, M.cap_fila);
-            M.fila[M.n_fila++] = ev;
-        }
-        salvar();
-    }
-    int restante = M.estoque[tipo];
-    pthread_mutex_unlock(&M.mtx);
-
-    if (!tem_estoque) {
-        log_msg(L_AVISO, oferece ? "Sem estoque de %s neste mês: pedindo ao Estado outro município"
-                                 : "Este município não oferece %s: pedindo ao Estado outro município",
-                tipo_nome(tipo));
+    /* 3) Este município não oferece o serviço (ex.: não tem cardiologista):
+     *    pede ao Estado o município mais próximo que oferece. */
+    if (!municipio_oferece(M.mun, tipo, servico)) {
+        log_msg(L_AVISO, "Este município não oferece %s (%s): pedindo ao Estado outro município",
+                tipo_nome(tipo), servico);
         indicacao_t ind;
-        if (stub_estado_indicar_municipio(M.ie, M.codigo, tipo, servico, &ind) == RPC_OK && ind.encontrado) {
-            responder(r, "REDIRECIONADO", "Procure %s (%d km). Rota: %s. Apresente a chave %s",
-                      ind.destino_nome, ind.distancia_km, ind.rota, ind.chave);
+        int rc = stub_estado_indicar_municipio(M.ie, M.codigo, tipo, servico, &ind);
+        if (rc == RPC_OK && ind.encontrado) {
+            responder(r, "REDIRECIONADO", "Procure %s (%d km). Rota: %s", ind.destino_nome, ind.distancia_km,
+                      ind.rota);
             msg_set_int(r, "destino", ind.destino);
             msg_set(r, "destino_nome", ind.destino_nome);
             msg_set_int(r, "distancia_km", ind.distancia_km);
             msg_set(r, "rota", ind.rota);
-            msg_set(r, "chave", ind.chave);
-            log_msg(L_IPC, "-> cidadão encaminhado para %s com a chave %s", ind.destino_nome, ind.chave);
+            log_msg(L_IPC, "-> cidadão encaminhado para %s", ind.destino_nome);
+        } else if (rc == RPC_OK) {
+            responder(r, "INDISPONIVEL", "Nenhum município do estado oferece %s (%s)", tipo_nome(tipo), servico);
+            log_msg(L_AVISO, "Nenhum município do estado oferece o serviço");
         } else {
-            responder(r, "INDISPONIVEL", "Nenhum município do estado tem %s (%s) disponível agora",
+            responder(r, "INDISPONIVEL", "Este município não oferece %s (%s) e o Estado não respondeu; tente mais tarde",
                       tipo_nome(tipo), servico);
-            log_msg(L_AVISO, "Nenhum município do estado tem o serviço disponível");
+            log_msg(L_AVISO, "Estado fora do ar: não foi possível indicar outro município");
         }
         return;
     }
 
-    log_msg(L_OK, "%s (%s) realizada. Estoque de %s agora: %d", tipo_nome(tipo), servico, tipo_nome(tipo), restante);
+    /* 4) Atende. Ninguém fica sem atendimento: se a cota do mês acabou, o
+     *    estoque fica negativo e o município continua atendendo. */
+    pthread_mutex_lock(&M.mtx);
+    M.estoque[tipo]--;
+    M.atendidos[tipo]++;
+    M.seq++;
+    evento_t ev;
+    memset(&ev, 0, sizeof ev);
+    /* o PID entra no nome para o evento continuar único mesmo se o processo
+     * for reiniciado com --limpar (o contador seq volta a zero) */
+    snprintf(ev.evento, sizeof ev.evento, "%s-%02d-M%d-P%d-%04d", M.est->sigla, M.codigo, M.mes, plat_pid(), M.seq);
+    copiar(ev.cidadao, sizeof ev.cidadao, id_txt);
+    ev.tipo = tipo;
+    copiar(ev.servico, sizeof ev.servico, servico);
+    ev.mes         = M.mes;
+    ev.uf_atendeu  = M.est->codigo;
+    ev.mun_atendeu = M.codigo;
+    if (local)
+        hist_add("Mês %d: %s (%s) para cidadão %s local", M.mes, tipo_nome(tipo), servico, idf);
+    else
+        hist_add("Mês %d: %s (%s) para cidadão %s de fora", M.mes, tipo_nome(tipo), servico, idf);
+    if (!local) {
+        VEC_GARANTIR(M.fila, M.n_fila, M.cap_fila);
+        M.fila[M.n_fila++] = ev;
+    }
+    salvar();
+    int restante = M.estoque[tipo];
+    pthread_mutex_unlock(&M.mtx);
+
+    if (restante < 0)
+        log_msg(L_AVISO, "%s (%s) realizada ACIMA da cota do mês. Estoque de %s agora: %d", tipo_nome(tipo), servico,
+                tipo_nome(tipo), restante);
+    else
+        log_msg(L_OK, "%s (%s) realizada. Estoque de %s agora: %d", tipo_nome(tipo), servico, tipo_nome(tipo),
+                restante);
 
     /* 5) Cidadão de fora: avisar o Estado para a compensação no próximo mês */
     if (!local) {
@@ -429,14 +436,14 @@ int main(int argc, char **argv)
     char arq_log[128];
     snprintf(arq_log, sizeof arq_log, "logs/%s-%02d.log", M.est->sigla, M.codigo);
     snprintf(M.arquivo, sizeof M.arquivo, "dados/municipio_%s_%02d.txt", M.est->sigla, M.codigo);
-    log_iniciar(M.nome, COR_MUNICIPIO, !quieto, arq_log, limpar);
+    log_iniciar(M.nome, !quieto, arq_log, limpar);
     rpc_definir_identidade(M.nome);
 
     if (limpar) plat_remover(M.arquivo);
     else carregar();
 
     endereco_t meu = config_municipio(M.ie, M.codigo);
-    if (rpc_servidor_iniciar(CFG.escuta, meu.porta, PROCEDIMENTOS) != 0) {
+    if (rpc_servidor_iniciar(CFG.escuta, meu.porta, despachar) != 0) {
         log_msg(L_ERRO, "Não foi possível abrir a porta RPC %d", meu.porta);
         return 1;
     }

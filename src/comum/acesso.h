@@ -8,8 +8,7 @@
 #include "protocolo.h"
 
 /* IPC (cidadão -> município) */
-int  acesso_atender(int ie, int mun, const char *id, const char *cpf, int tipo, const char *servico,
-                    const char *chave, msg_t *res);
+int  acesso_atender(int ie, int mun, const char *id, const char *cpf, int tipo, const char *servico, msg_t *res);
 int  acesso_historico(int ie, int mun, msg_t *res);
 
 /* Socket (administração -> Federal) */

@@ -51,7 +51,7 @@ int       id_de_texto(const char *texto, uint64_t *saida);
 /* ---- CPF ---- */
 int  cpf_normalizar(const char *entrada, char saida[12]); /* só os 11 dígitos; -1 se inválido */
 bool cpf_valido(const char *entrada);                     /* confere os dígitos verificadores */
-void cpf_gerar(uint64_t semente, char saida[12]);          /* gera CPF fictício válido */
+void cpf_gerar(unsigned semente, char saida[12]);          /* gera CPF fictício válido */
 void cpf_formatar(const char *cpf11, char saida[15]);      /* 000.000.000-00 */
 
 #endif

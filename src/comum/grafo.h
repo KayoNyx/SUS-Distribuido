@@ -2,9 +2,9 @@
  * grafo.h - Rotas entre municípios de um estado (algoritmo de Dijkstra).
  *
  * Os municípios são vértices e as estradas são arestas com peso em km.
- * Quando um município não oferece um serviço (ou está sem estoque), o
+ * Quando um município não oferece um serviço (ex.: cardiologia), o
  * Estado usa estas funções para indicar o município mais próximo que
- * tenha o serviço disponível.
+ * ofereça esse serviço.
  */
 #ifndef SUS_GRAFO_H
 #define SUS_GRAFO_H

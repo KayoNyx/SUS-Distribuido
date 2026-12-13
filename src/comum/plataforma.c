@@ -93,24 +93,12 @@ int plat_ir_para_raiz_do_projeto(void)
 #endif
 }
 
+/* No Windows o console usa outra página de código; sem isso os acentos saem errados. */
 void plat_preparar_console(void)
 {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
-    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
-    DWORD modo = 0;
-    if (h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &modo))
-        SetConsoleMode(h, modo | 0x0004 /* ENABLE_VIRTUAL_TERMINAL_PROCESSING */);
-#endif
-}
-
-bool plat_eh_terminal(void)
-{
-#ifdef _WIN32
-    return _isatty(_fileno(stdout)) != 0;
-#else
-    return isatty(fileno(stdout)) != 0;
 #endif
 }
 
@@ -129,21 +117,6 @@ int plat_pid(void)
 #else
     return (int)getpid();
 #endif
-}
-
-/* SplitMix64: gerador simples e de boa qualidade para chaves de atendimento. */
-uint64_t plat_aleatorio(void)
-{
-    static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
-    static uint64_t estado = 0;
-    pthread_mutex_lock(&mtx);
-    if (estado == 0)
-        estado = (uint64_t)time(NULL) ^ ((uint64_t)plat_pid() << 32) ^ (uint64_t)plat_agora_ms();
-    uint64_t z = (estado += 0x9E3779B97F4A7C15ull);
-    pthread_mutex_unlock(&mtx);
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    return z ^ (z >> 31);
 }
 
 static void sem_memoria(void)

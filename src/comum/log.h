@@ -1,5 +1,5 @@
 /*
- * log.h - Registro colorido de eventos.
+ * log.h - Registro de eventos de cada processo.
  *
  * Cada processo escreve linhas no formato:
  *   HH:MM:SS.mmm  NOME-DO-PROCESSO  CANAL   texto
@@ -23,12 +23,7 @@ typedef enum {
     L_COTA
 } log_tipo;
 
-#define COR_FEDERAL   "\x1b[1;33m"
-#define COR_ESTADO    "\x1b[1;32m"
-#define COR_MUNICIPIO "\x1b[1;37m"
-#define COR_DEMO      "\x1b[1;36m"
-
-void log_iniciar(const char *nome, const char *cor, bool console, const char *arquivo, bool truncar);
-void log_msg(log_tipo tipo, const char *fmt, ...) SUS_FMT(2, 3);
+void log_iniciar(const char *nome, bool console, const char *arquivo, bool truncar);
+void log_msg(log_tipo tipo, const char *fmt, ...);
 
 #endif

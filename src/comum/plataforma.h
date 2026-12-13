@@ -28,15 +28,6 @@
 #include <stdint.h>
 #include <inttypes.h>
 
-/* Verificação de formato do printf compatível com MinGW e Linux. */
-#if defined(__MINGW_PRINTF_FORMAT)
-#  define SUS_FMT(a, b) __attribute__((format(__MINGW_PRINTF_FORMAT, a, b)))
-#elif defined(__GNUC__)
-#  define SUS_FMT(a, b) __attribute__((format(printf, a, b)))
-#else
-#  define SUS_FMT(a, b)
-#endif
-
 /* ---- tempo ---- */
 void     plat_dormir_ms(int ms);
 int64_t  plat_agora_ms(void);
@@ -49,15 +40,13 @@ int      plat_remover(const char *caminho);
 int      plat_ir_para_raiz_do_projeto(void);
 
 /* ---- console ---- */
-void     plat_preparar_console(void); /* UTF-8 + cores ANSI no Windows */
-bool     plat_eh_terminal(void);
+void     plat_preparar_console(void); /* acentos (UTF-8) no console do Windows */
 
 /* ---- threads ---- */
 int      plat_thread(void *(*fn)(void *), void *arg); /* cria thread "solta" */
 
 /* ---- diversos ---- */
 int      plat_pid(void);
-uint64_t plat_aleatorio(void);
 
 /* ---- memória e texto (abortam se faltar memória) ---- */
 void    *xmalloc(size_t n);

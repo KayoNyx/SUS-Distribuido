@@ -5,7 +5,7 @@
  *   - ciclo mensal: perguntar pendências a cada Estado, calcular a
  *     compensação INTERESTADUAL e enviar o lote do mês (Socket TCP);
  *   - não se envolve nos acertos internos de cada estado;
- *   - repassar avisos e validações entre estados (o cadastro de cada
+ *   - repassar validações de cadastro entre estados (o cadastro de cada
  *     cidadão fica no estado de origem).
  *
  * Garantia contra perda/duplicação: o Federal só confirma o recebimento
@@ -27,14 +27,21 @@ typedef struct {
     int  municipio;
     int  tipo;
     int  delta;
+    int  lote;      /* mês do primeiro lote em que foi enviado (0 = ainda não enviado) */
     char motivo[200];
 } ajuste_federal;
+
+/* Evento interestadual já contabilizado (para não aplicar o ajuste duas vezes). */
+typedef struct {
+    char evento[48];
+    int  mes;
+} evento_processado;
 
 static struct {
     pthread_mutex_t mtx;   /* dados */
     pthread_mutex_t ciclo; /* um ciclo mensal por vez */
     int             mes;
-    char          (*processados)[48]; int n_proc, cap_proc;
+    evento_processado *processados; int n_proc, cap_proc;
     ajuste_federal *aj; int n_aj, cap_aj; /* ajustes a aplicar no próximo lote */
     bool            online[MAX_ESTADOS];
     const char     *arquivo;
@@ -46,13 +53,17 @@ static void salvar(void) /* com F.mtx travado */
     msg_init(&m);
     msg_set_int(&m, "mes", F.mes);
     msg_set_int(&m, "processados.n", F.n_proc);
-    for (int i = 0; i < F.n_proc; i++) msg_set_item(&m, "processados", i, "evento", F.processados[i]);
+    for (int i = 0; i < F.n_proc; i++) {
+        msg_set_item(&m, "processados", i, "evento", F.processados[i].evento);
+        msg_setf_item(&m, "processados", i, "mes", "%d", F.processados[i].mes);
+    }
     msg_set_int(&m, "ajustes.n", F.n_aj);
     for (int i = 0; i < F.n_aj; i++) {
         msg_setf_item(&m, "ajustes", i, "ie", "%d", F.aj[i].ie);
         msg_setf_item(&m, "ajustes", i, "municipio", "%d", F.aj[i].municipio);
         msg_setf_item(&m, "ajustes", i, "tipo", "%d", F.aj[i].tipo);
         msg_setf_item(&m, "ajustes", i, "delta", "%d", F.aj[i].delta);
+        msg_setf_item(&m, "ajustes", i, "lote", "%d", F.aj[i].lote);
         msg_set_item(&m, "ajustes", i, "motivo", F.aj[i].motivo);
     }
     if (msg_salvar_arquivo(&m, F.arquivo) != 0) log_msg(L_ERRO, "Falha ao gravar %s", F.arquivo);
@@ -68,17 +79,26 @@ static void carregar(void)
         int np = (int)msg_get_int(&m, "processados.n", 0);
         for (int i = 0; i < np; i++) {
             VEC_GARANTIR(F.processados, F.n_proc, F.cap_proc);
-            copiar(F.processados[F.n_proc++], sizeof F.processados[0], msg_get_item(&m, "processados", i, "evento", ""));
+            evento_processado *p = &F.processados[F.n_proc++];
+            copiar(p->evento, sizeof p->evento, msg_get_item(&m, "processados", i, "evento", ""));
+            p->mes = (int)msg_get_item_int(&m, "processados", i, "mes", 0);
         }
         int na = (int)msg_get_int(&m, "ajustes.n", 0);
         for (int i = 0; i < na; i++) {
+            ajuste_federal a;
+            a.ie        = (int)msg_get_item_int(&m, "ajustes", i, "ie", -1);
+            a.municipio = (int)msg_get_item_int(&m, "ajustes", i, "municipio", 0);
+            a.tipo      = (int)msg_get_item_int(&m, "ajustes", i, "tipo", -1);
+            a.delta     = (int)msg_get_item_int(&m, "ajustes", i, "delta", 0);
+            a.lote      = (int)msg_get_item_int(&m, "ajustes", i, "lote", 0);
+            copiar(a.motivo, sizeof a.motivo, msg_get_item(&m, "ajustes", i, "motivo", ""));
+            /* o arquivo pode ter sido editado ou corrompido: descarta o que não faz sentido */
+            if (a.ie < 0 || a.ie >= N_ESTADOS || a.tipo < 0 || a.tipo >= N_TIPOS) {
+                log_msg(L_AVISO, "Ajuste %d do arquivo é inválido e foi ignorado", i);
+                continue;
+            }
             VEC_GARANTIR(F.aj, F.n_aj, F.cap_aj);
-            ajuste_federal *a = &F.aj[F.n_aj++];
-            a->ie        = (int)msg_get_item_int(&m, "ajustes", i, "ie", 0);
-            a->municipio = (int)msg_get_item_int(&m, "ajustes", i, "municipio", 0);
-            a->tipo      = (int)msg_get_item_int(&m, "ajustes", i, "tipo", 0);
-            a->delta     = (int)msg_get_item_int(&m, "ajustes", i, "delta", 0);
-            copiar(a->motivo, sizeof a->motivo, msg_get_item(&m, "ajustes", i, "motivo", ""));
+            F.aj[F.n_aj++] = a;
         }
         log_msg(L_OK, "Estado anterior recuperado: mês %d, %d ajustes a aplicar", F.mes, F.n_aj);
     }
@@ -88,8 +108,18 @@ static void carregar(void)
 static bool ja_processado(const char *ev) /* com F.mtx travado */
 {
     for (int i = 0; i < F.n_proc; i++)
-        if (strcmp(F.processados[i], ev) == 0) return true;
+        if (strcmp(F.processados[i].evento, ev) == 0) return true;
     return false;
+}
+
+/* Um estado só reenvia pendências do ciclo anterior, então eventos de
+ * meses antigos podem ser esquecidos (com F.mtx travado). */
+static void esquecer_eventos_antigos(int mes_atual)
+{
+    int j = 0;
+    for (int i = 0; i < F.n_proc; i++)
+        if (F.processados[i].mes >= mes_atual - 3) F.processados[j++] = F.processados[i];
+    F.n_proc = j;
 }
 
 static void adicionar_ajuste(int ie, int mun, int tipo, int delta, const char *motivo) /* com F.mtx */
@@ -100,6 +130,7 @@ static void adicionar_ajuste(int ie, int mun, int tipo, int delta, const char *m
     a->municipio = mun;
     a->tipo      = tipo;
     a->delta     = delta;
+    a->lote      = 0;
     copiar(a->motivo, sizeof a->motivo, motivo);
 }
 
@@ -136,7 +167,8 @@ static int consultar_pendencias(int ie, int mes, char *status, size_t n_status)
             msg_t item;
             msg_init(&item);
             bool ok = false;
-            pthread_mutex_lock(&F.mtx);
+            /* o mutex só é travado na hora de mexer nos dados, nunca
+             * enquanto espera a próxima mensagem chegar pela rede */
             while (msg_receber(s, &item) == 0) {
                 const char *t = msg_get_str(&item, "tipo", "");
                 if (strcmp(t, "FIM_PENDENCIAS") == 0) { ok = true; break; }
@@ -157,26 +189,35 @@ static int consultar_pendencias(int ie, int mes, char *status, size_t n_status)
                 if (ie_or >= 0) nome_municipio(ie_or, mun_or, nome_or, sizeof nome_or);
                 else snprintf(nome_or, sizeof nome_or, "%s-%02d", uf_sigla((unsigned)uf_or), mun_or);
 
-                if (ja_processado(ev)) {
-                    log_msg(L_AVISO, "   pendência %s já processada antes (ignorada)", ev);
-                    continue;
-                }
                 if (ie_or < 0 || tipo_at < 0) {
                     log_msg(L_AVISO, "   pendência %s com origem desconhecida (ignorada)", ev);
                     continue;
                 }
-                char motivo[200];
-                snprintf(motivo, sizeof motivo, "-1 %s: cidadão %s foi atendido em %s (mês %d)",
+                char motivo_menos[200], motivo_mais[200];
+                snprintf(motivo_menos, sizeof motivo_menos, "-1 %s: cidadão %s foi atendido em %s (mês %d)",
                          tipo_nome(tipo_at), idf, nome_at, mes_ev);
-                adicionar_ajuste(ie_or, mun_or, tipo_at, -1, motivo);
-                snprintf(motivo, sizeof motivo, "+1 %s: atendeu cidadão %s de %s (mês %d)",
+                snprintf(motivo_mais, sizeof motivo_mais, "+1 %s: atendeu cidadão %s de %s (mês %d)",
                          tipo_nome(tipo_at), idf, nome_or, mes_ev);
-                adicionar_ajuste(ie, mun_at, tipo_at, +1, motivo);
-                VEC_GARANTIR(F.processados, F.n_proc, F.cap_proc);
-                copiar(F.processados[F.n_proc++], sizeof F.processados[0], ev);
-                log_msg(L_SOCKET, "<- %s  PENDENCIA %s: %s de %s atendido em %s", dest, ev,
-                        tipo_nome(tipo_at), nome_or, nome_at);
+
+                pthread_mutex_lock(&F.mtx);
+                bool repetida = ja_processado(ev);
+                if (!repetida) {
+                    adicionar_ajuste(ie_or, mun_or, tipo_at, -1, motivo_menos);
+                    adicionar_ajuste(ie, mun_at, tipo_at, +1, motivo_mais);
+                    VEC_GARANTIR(F.processados, F.n_proc, F.cap_proc);
+                    copiar(F.processados[F.n_proc].evento, sizeof F.processados[0].evento, ev);
+                    F.processados[F.n_proc].mes = F.mes; /* mês em que chegou aqui */
+                    F.n_proc++;
+                }
+                pthread_mutex_unlock(&F.mtx);
+
+                if (repetida)
+                    log_msg(L_AVISO, "   pendência %s já processada antes (ignorada)", ev);
+                else
+                    log_msg(L_SOCKET, "<- %s  PENDENCIA %s: %s de %s atendido em %s", dest, ev,
+                            tipo_nome(tipo_at), nome_or, nome_at);
             }
+            pthread_mutex_lock(&F.mtx);
             salvar(); /* grava ANTES de confirmar */
             pthread_mutex_unlock(&F.mtx);
             msg_free(&item);
@@ -217,25 +258,33 @@ static bool distribuir(int ie, int mes, int total[N_TIPOS])
     int k = 0;
     for (int i = 0; i < F.n_aj; i++) {
         if (F.aj[i].ie != ie) continue;
+        if (F.aj[i].tipo < 0 || F.aj[i].tipo >= N_TIPOS) continue; /* nunca escreve fora de total[] */
         total[F.aj[i].tipo] += F.aj[i].delta;
+        if (F.aj[i].lote == 0) F.aj[i].lote = mes; /* se for reenviado, o Estado reconhece pelo lote */
         msg_setf_item(&q, "aj", k, "municipio", "%d", F.aj[i].municipio);
         msg_set_item(&q, "aj", k, "tipo", tipo_nome(F.aj[i].tipo));
         msg_setf_item(&q, "aj", k, "delta", "%+d", F.aj[i].delta);
+        msg_setf_item(&q, "aj", k, "lote", "%d", F.aj[i].lote);
         msg_set_item(&q, "aj", k, "motivo", F.aj[i].motivo);
         k++;
     }
+    salvar(); /* grava o lote antes de enviar: se o Federal cair, reenvia com o mesmo lote */
     pthread_mutex_unlock(&F.mtx);
 
     msg_set(&q, "tipo", "DISTRIBUIR_COTAS");
     msg_set_int(&q, "mes", mes);
+    msg_set_int(&q, "cota_vacina", CFG.cota[TIPO_VACINA]);     /* cota base de cada município */
+    msg_set_int(&q, "cota_consulta", CFG.cota[TIPO_CONSULTA]);
     msg_set_int(&q, "vacina_total", total[TIPO_VACINA]);
     msg_set_int(&q, "consulta_total", total[TIPO_CONSULTA]);
     msg_set_int(&q, "n", k);
     log_msg(L_COTA, "Lote do mês %d para %s: %d vacinas, %d consultas (%d ajustes interestaduais)", mes, e->sigla,
             total[TIPO_VACINA], total[TIPO_CONSULTA], k);
 
-    bool ok = socket_requisicao(dest, CFG.estado_socket[ie].host, CFG.estado_socket[ie].porta, &q, &r, 30000) == 0
-           && strncmp(msg_get_str(&r, "tipo", ""), "OK", 2) == 0;
+    bool ok = false;
+    if (socket_requisicao(dest, CFG.estado_socket[ie].host, CFG.estado_socket[ie].porta, &q, &r, 30000) == 0 &&
+        strcmp(msg_get_str(&r, "tipo", ""), "OK") == 0)
+        ok = true;
     if (ok) { /* ajustes entregues: saem da lista */
         pthread_mutex_lock(&F.mtx);
         int j = 0;
@@ -280,6 +329,7 @@ static void virar_mes(msg_t *res)
 
     pthread_mutex_lock(&F.mtx);
     F.mes = novo;
+    esquecer_eventos_antigos(novo);
     salvar();
     pthread_mutex_unlock(&F.mtx);
 
@@ -318,17 +368,17 @@ static void repassar(sock_t s, const msg_t *q, int ie_destino, const char *tipo_
     msg_free(&r);
 }
 
-static void tratar(sock_t s, void *ctx)
+static void tratar(sock_t s)
 {
-    (void)ctx;
     msg_t q, r;
     msg_init(&q);
     msg_init(&r);
     if (msg_receber(s, &q) == 0) {
         const char *tipo = msg_get_str(&q, "tipo", "");
-        const char *uf   = msg_get_str(&q, "uf", msg_get_str(&q, "uf_solicitante", ""));
-        if (strncmp(tipo, "ADMIN_", 6) != 0)
-            log_msg(L_SOCKET, "<- %s%s  %s", *uf ? "ESTADO-" : "", *uf ? uf : "?", tipo);
+        /* quem mandou: REGISTRAR_ESTADO traz "uf"; VALIDAR_CIDADAO traz "uf_solicitante" */
+        const char *uf = msg_get_str(&q, "uf", "");
+        if (*uf == '\0') uf = msg_get_str(&q, "uf_solicitante", "?");
+        if (strncmp(tipo, "ADMIN_", 6) != 0) log_msg(L_SOCKET, "<- ESTADO-%s  %s", uf, tipo);
 
         if (strcmp(tipo, "REGISTRAR_ESTADO") == 0) {
             int ie = estado_indice_por_sigla(uf);
@@ -339,11 +389,6 @@ static void tratar(sock_t s, void *ctx)
             msg_set(&r, "tipo", ie >= 0 ? "OK" : "ERRO");
             if (ie >= 0) log_msg(L_OK, "Estado %s (%s) conectado", ESTADOS[ie].sigla, ESTADOS[ie].nome);
             msg_enviar(s, &r);
-        } else if (strcmp(tipo, "NOTIFICAR_ATENDIMENTO") == 0) {
-            int ie_or = estado_indice_por_codigo((unsigned)msg_get_int(&q, "uf_origem", 0));
-            log_msg(L_INFO, "Repassando aviso de atendimento ao estado de origem (%s)",
-                    ie_or >= 0 ? ESTADOS[ie_or].sigla : "?");
-            repassar(s, &q, ie_or, "ENCAMINHAR_NOTIFICACAO");
         } else if (strcmp(tipo, "VALIDAR_CIDADAO") == 0) {
             uint64_t id = 0;
             id_de_texto(msg_get_str(&q, "id", ""), &id);
@@ -393,11 +438,11 @@ int main(int argc, char **argv)
     plat_criar_pasta("dados");
     plat_criar_pasta("logs");
     F.arquivo = "dados/federal.txt";
-    log_iniciar("FEDERAL", COR_FEDERAL, !quieto, "logs/FEDERAL.log", limpar);
+    log_iniciar("FEDERAL", !quieto, "logs/FEDERAL.log", limpar);
     if (limpar) plat_remover(F.arquivo);
     else carregar();
 
-    if (net_servidor_iniciar(CFG.escuta, CFG.federal.porta, tratar, NULL) != 0) {
+    if (net_servidor_iniciar(CFG.escuta, CFG.federal.porta, tratar) != 0) {
         log_msg(L_ERRO, "Não foi possível abrir a porta %d", CFG.federal.porta);
         return 1;
     }
