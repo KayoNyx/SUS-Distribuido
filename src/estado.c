@@ -99,7 +99,7 @@ static void carregar_pendencias(const msg_t *m, const char *pref, pendencia_t **
     snprintf(k, sizeof k, "%s.n", pref);
     int total = (int)msg_get_int(m, k, 0);
     for (int i = 0; i < total; i++) {
-        VEC_GARANTIR(*v, *n, *cap);
+        *v = garantir_espaco(*v, *n, cap, sizeof **v);
         pendencia_t *p = &(*v)[(*n)++];
         memset(p, 0, sizeof *p);
         copiar(p->evento, sizeof p->evento, msg_get_item(m, pref, i, "evento", ""));
@@ -161,7 +161,7 @@ static const char *SOBRENOMES[] = { "Silva", "Souza", "Oliveira", "Santos", "Per
 
 static void adicionar_cidadao(uint64_t cid, int mun, const char *nome, const char *cpf)
 {
-    VEC_GARANTIR(E.cid, E.n_cid, E.cap_cid);
+    E.cid = garantir_espaco(E.cid, E.n_cid, &E.cap_cid, sizeof *E.cid);
     cidadao_t *c = &E.cid[E.n_cid++];
     c->cid = cid;
     c->mun = mun;
@@ -214,7 +214,7 @@ static void carregar_estado(void)
         carregar_pendencias(&m, "interestadual", &E.pext, &E.n_pext, &E.cap_pext);
         int nv = (int)msg_get_int(&m, "vistos.n", 0);
         for (int i = 0; i < nv; i++) {
-            VEC_GARANTIR(E.vistos, E.n_vistos, E.cap_vistos);
+            E.vistos = garantir_espaco(E.vistos, E.n_vistos, &E.cap_vistos, sizeof *E.vistos);
             evento_visto *v = &E.vistos[E.n_vistos++];
             copiar(v->evento, sizeof v->evento, msg_get_item(&m, "vistos", i, "evento", ""));
             v->mes = (int)msg_get_item_int(&m, "vistos", i, "mes", 0);
@@ -372,15 +372,15 @@ static int rpc_notificar_atendimento(const msg_t *a, msg_t *r)
         log_msg(L_AVISO, "Evento %s já registrado antes (reenvio ignorado)", ev.evento);
         return 0;
     }
-    VEC_GARANTIR(E.vistos, E.n_vistos, E.cap_vistos);
+    E.vistos = garantir_espaco(E.vistos, E.n_vistos, &E.cap_vistos, sizeof *E.vistos);
     copiar(E.vistos[E.n_vistos].evento, sizeof E.vistos[0].evento, ev.evento);
     E.vistos[E.n_vistos].mes = E.mes; /* mês em que chegou aqui */
     E.n_vistos++;
     if (interna) {
-        VEC_GARANTIR(E.pint, E.n_pint, E.cap_pint);
+        E.pint = garantir_espaco(E.pint, E.n_pint, &E.cap_pint, sizeof *E.pint);
         E.pint[E.n_pint++] = pd;
     } else {
-        VEC_GARANTIR(E.pext, E.n_pext, E.cap_pext);
+        E.pext = garantir_espaco(E.pext, E.n_pext, &E.cap_pext, sizeof *E.pext);
         E.pext[E.n_pext++] = pd;
     }
     salvar();
@@ -711,7 +711,7 @@ static void sock_distribuir_cotas(sock_t s, const msg_t *q)
             log_msg(L_AVISO, "Ajuste repetido do lote %d ignorado: %s", lote, msg_get_item(q, "aj", i, "motivo", ""));
             continue;
         }
-        VEC_GARANTIR(aj, n_aj, cap_aj);
+        aj = garantir_espaco(aj, n_aj, &cap_aj, sizeof *aj);
         ajuste_texto *x = &aj[n_aj++];
         x->a.municipio = (int)msg_get_item_int(q, "aj", i, "municipio", 0);
         x->a.tipo      = tipo_de_texto(msg_get_item(q, "aj", i, "tipo", ""));
@@ -729,7 +729,7 @@ static void sock_distribuir_cotas(sock_t s, const msg_t *q)
         const municipio_info *ma = municipio_info_de(E.ie, p->mun_atendeu);
 
         /* -1 para o município de origem do cidadão */
-        VEC_GARANTIR(aj, n_aj, cap_aj);
+        aj = garantir_espaco(aj, n_aj, &cap_aj, sizeof *aj);
         ajuste_texto *x = &aj[n_aj++];
         x->a.municipio = p->mun_origem;
         x->a.tipo      = p->tipo;
@@ -738,7 +738,7 @@ static void sock_distribuir_cotas(sock_t s, const msg_t *q)
                  tipo_nome(p->tipo), idf, ma ? ma->nome : "?", E.e->sigla, p->mes);
 
         /* +1 para o município que atendeu */
-        VEC_GARANTIR(aj, n_aj, cap_aj);
+        aj = garantir_espaco(aj, n_aj, &cap_aj, sizeof *aj);
         x = &aj[n_aj++];
         x->a.municipio = p->mun_atendeu;
         x->a.tipo      = p->tipo;

@@ -520,7 +520,6 @@ int main(int argc, char **argv)
     log_iniciar("DEMO", true, NULL, false);
     GO = estado_indice_por_sigla("GO");
     MG = estado_indice_por_sigla("MG");
-    processo_preparar_grupo();
 
     titulo("SUS DISTRIBUÍDO - Distribuição e compensação de vacinas e consultas");
     printf("   Federal  <--Socket TCP-->  Estados (GO, MG)  <--RPC-->  20 Municípios  <--IPC-->  Cidadão\n");

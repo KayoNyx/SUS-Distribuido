@@ -5,18 +5,6 @@
 
 #ifdef _WIN32
 
-static HANDLE g_job = NULL;
-
-void processo_preparar_grupo(void)
-{
-    g_job = CreateJobObjectA(NULL, NULL);
-    if (!g_job) return;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
-    memset(&info, 0, sizeof info);
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &info, sizeof info);
-}
-
 int processo_iniciar(processo_t *p, const char *programa, const char *const args[])
 {
     char exe[256], linha[1024];
@@ -35,7 +23,6 @@ int processo_iniciar(processo_t *p, const char *programa, const char *const args
         p->ativo = false;
         return -1;
     }
-    if (g_job) AssignProcessToJobObject(g_job, pi.hProcess);
     CloseHandle(pi.hThread);
     p->h     = pi.hProcess;
     p->ativo = true;
@@ -54,11 +41,8 @@ void processo_encerrar(processo_t *p)
 #else
 
 #include <signal.h>
-#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-void processo_preparar_grupo(void) {}
 
 int processo_iniciar(processo_t *p, const char *programa, const char *const args[])
 {
@@ -72,7 +56,6 @@ int processo_iniciar(processo_t *p, const char *programa, const char *const args
     pid_t pid = fork();
     if (pid < 0) { p->ativo = false; return -1; }
     if (pid == 0) {
-        prctl(PR_SET_PDEATHSIG, SIGTERM); /* morre junto com a demo */
         execv(exe, (char *const *)argv);
         _exit(127);
     }

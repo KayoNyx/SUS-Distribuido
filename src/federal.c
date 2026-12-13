@@ -78,7 +78,7 @@ static void carregar(void)
         F.mes = (int)msg_get_int(&m, "mes", 0);
         int np = (int)msg_get_int(&m, "processados.n", 0);
         for (int i = 0; i < np; i++) {
-            VEC_GARANTIR(F.processados, F.n_proc, F.cap_proc);
+            F.processados = garantir_espaco(F.processados, F.n_proc, &F.cap_proc, sizeof *F.processados);
             evento_processado *p = &F.processados[F.n_proc++];
             copiar(p->evento, sizeof p->evento, msg_get_item(&m, "processados", i, "evento", ""));
             p->mes = (int)msg_get_item_int(&m, "processados", i, "mes", 0);
@@ -97,7 +97,7 @@ static void carregar(void)
                 log_msg(L_AVISO, "Ajuste %d do arquivo é inválido e foi ignorado", i);
                 continue;
             }
-            VEC_GARANTIR(F.aj, F.n_aj, F.cap_aj);
+            F.aj = garantir_espaco(F.aj, F.n_aj, &F.cap_aj, sizeof *F.aj);
             F.aj[F.n_aj++] = a;
         }
         log_msg(L_OK, "Estado anterior recuperado: mês %d, %d ajustes a aplicar", F.mes, F.n_aj);
@@ -124,7 +124,7 @@ static void esquecer_eventos_antigos(int mes_atual)
 
 static void adicionar_ajuste(int ie, int mun, int tipo, int delta, const char *motivo) /* com F.mtx */
 {
-    VEC_GARANTIR(F.aj, F.n_aj, F.cap_aj);
+    F.aj = garantir_espaco(F.aj, F.n_aj, &F.cap_aj, sizeof *F.aj);
     ajuste_federal *a = &F.aj[F.n_aj++];
     a->ie        = ie;
     a->municipio = mun;
@@ -204,7 +204,7 @@ static int consultar_pendencias(int ie, int mes, char *status, size_t n_status)
                 if (!repetida) {
                     adicionar_ajuste(ie_or, mun_or, tipo_at, -1, motivo_menos);
                     adicionar_ajuste(ie, mun_at, tipo_at, +1, motivo_mais);
-                    VEC_GARANTIR(F.processados, F.n_proc, F.cap_proc);
+                    F.processados = garantir_espaco(F.processados, F.n_proc, &F.cap_proc, sizeof *F.processados);
                     copiar(F.processados[F.n_proc].evento, sizeof F.processados[0].evento, ev);
                     F.processados[F.n_proc].mes = F.mes; /* mês em que chegou aqui */
                     F.n_proc++;
@@ -386,15 +386,20 @@ static void tratar(sock_t s)
             if (ie >= 0) F.online[ie] = true;
             msg_set_int(&r, "mes", F.mes);
             pthread_mutex_unlock(&F.mtx);
-            msg_set(&r, "tipo", ie >= 0 ? "OK" : "ERRO");
-            if (ie >= 0) log_msg(L_OK, "Estado %s (%s) conectado", ESTADOS[ie].sigla, ESTADOS[ie].nome);
+            if (ie >= 0) {
+                msg_set(&r, "tipo", "OK");
+                log_msg(L_OK, "Estado %s (%s) conectado", ESTADOS[ie].sigla, ESTADOS[ie].nome);
+            } else {
+                msg_set(&r, "tipo", "ERRO");
+            }
             msg_enviar(s, &r);
         } else if (strcmp(tipo, "VALIDAR_CIDADAO") == 0) {
             uint64_t id = 0;
             id_de_texto(msg_get_str(&q, "id", ""), &id);
             int ie_or = estado_indice_por_codigo(id_decodificar(id).estado);
-            log_msg(L_INFO, "Repassando validação de cadastro ao estado de origem (%s)",
-                    ie_or >= 0 ? ESTADOS[ie_or].sigla : "?");
+            char nome_or[32];
+            nome_estado(ie_or, nome_or, sizeof nome_or);
+            log_msg(L_INFO, "Repassando validação de cadastro ao estado de origem (%s)", nome_or);
             repassar(s, &q, ie_or, "VALIDAR_CIDADAO");
         } else if (strcmp(tipo, "ADMIN_VIRAR_MES") == 0) {
             virar_mes(&r);

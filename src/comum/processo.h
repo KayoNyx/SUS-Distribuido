@@ -22,7 +22,5 @@ typedef struct {
 /* programa: nome em bin/ sem extensão (ex.: "municipio"); args termina com NULL. */
 int  processo_iniciar(processo_t *p, const char *programa, const char *const args[]);
 void processo_encerrar(processo_t *p);
-/* Faz os processos filhos morrerem junto se a demo for fechada. */
-void processo_preparar_grupo(void);
 
 #endif

@@ -101,6 +101,16 @@ static void imprimir_coluna(const char *texto, int largura)
     for (int i = vis; i < largura; i++) putchar(' ');
 }
 
+/* Linha de traços da tabela, com um "+" entre as colunas dos estados. */
+static void imprimir_linha(void)
+{
+    for (int ie = 0; ie < N_ESTADOS; ie++) {
+        printf("-----------------------------------------------");
+        if (ie + 1 < N_ESTADOS) printf("--+--");
+    }
+    printf("\n");
+}
+
 void acesso_imprimir_estoques(const int destaque_ie[], const int destaque_mun[], int n_destaques)
 {
     int max_mun = 0, mes = 0;
@@ -121,7 +131,6 @@ void acesso_imprimir_estoques(const int destaque_ie[], const int destaque_mun[],
         }
 
     /* cada coluna de estado: nome (28) + vacinas (8) + consultas (11) = 47 caracteres */
-    const char *traco = "-----------------------------------------------";
     printf("\n   Estoque atual - mês %d\n   ", mes);
     for (int ie = 0; ie < N_ESTADOS; ie++) {
         char rot[64];
@@ -131,7 +140,7 @@ void acesso_imprimir_estoques(const int destaque_ie[], const int destaque_mun[],
         if (ie + 1 < N_ESTADOS) printf("  |  ");
     }
     printf("\n   ");
-    for (int ie = 0; ie < N_ESTADOS; ie++) printf("%s%s", traco, ie + 1 < N_ESTADOS ? "--+--" : "\n");
+    imprimir_linha();
     for (int m = 1; m <= max_mun; m++) {
         printf("   ");
         for (int ie = 0; ie < N_ESTADOS; ie++) {
@@ -151,7 +160,7 @@ void acesso_imprimir_estoques(const int destaque_ie[], const int destaque_mun[],
         printf("\n");
     }
     printf("   ");
-    for (int ie = 0; ie < N_ESTADOS; ie++) printf("%s%s", traco, ie + 1 < N_ESTADOS ? "--+--" : "\n");
+    imprimir_linha();
     printf("   ");
     for (int ie = 0; ie < N_ESTADOS; ie++) {
         char rot[64];
@@ -169,11 +178,12 @@ void acesso_imprimir_ciclo(const msg_t *res)
     printf("\n   Resultado do ciclo mensal -> mês %lld\n", msg_get_int(res, "mes", 0));
     int n = (int)msg_get_int(res, "n", 0);
     for (int i = 0; i < n; i++) {
+        const char *situacao = "NÃO ENTREGUE";
+        if (msg_get_item_int(res, "e", i, "distribuido", 0) == 1) situacao = "entregue";
         printf("     %-3s pendências: %-15s (%lld)   lote: %lld vacinas, %lld consultas   %s\n",
                msg_get_item(res, "e", i, "uf", "?"), msg_get_item(res, "e", i, "pendencias_status", "?"),
                msg_get_item_int(res, "e", i, "pendencias_n", 0), msg_get_item_int(res, "e", i, "vacina_total", 0),
-               msg_get_item_int(res, "e", i, "consulta_total", 0),
-               msg_get_item_int(res, "e", i, "distribuido", 0) ? "entregue" : "NÃO ENTREGUE");
+               msg_get_item_int(res, "e", i, "consulta_total", 0), situacao);
     }
     fflush(stdout);
 }

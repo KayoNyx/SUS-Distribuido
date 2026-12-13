@@ -55,13 +55,8 @@ char    *xstrdup(const char *s);
 void     copiar(char *dst, size_t n, const char *src); /* strncpy seguro */
 bool     igual_sem_caixa(const char *a, const char *b);
 
-/* Cresce um vetor dinâmico quando ele está cheio. */
-#define VEC_GARANTIR(vetor, n, cap)                                              \
-    do {                                                                         \
-        if ((n) >= (cap)) {                                                      \
-            (cap) = (cap) ? (cap) * 2 : 16;                                      \
-            (vetor) = xrealloc((vetor), (size_t)(cap) * sizeof *(vetor));        \
-        }                                                                        \
-    } while (0)
+/* Se o vetor está cheio (n == *cap), dobra a capacidade. Devolve o vetor
+ * (talvez em outro endereço). Uso: v = garantir_espaco(v, n, &cap, sizeof *v); */
+void    *garantir_espaco(void *vetor, int n, int *cap, size_t tam_item);
 
 #endif

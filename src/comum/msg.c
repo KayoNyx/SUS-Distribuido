@@ -47,7 +47,7 @@ void msg_set(msg_t *m, const char *chave, const char *valor)
         m->campos[i].valor = novo;
         return;
     }
-    VEC_GARANTIR(m->campos, m->n, m->cap);
+    m->campos = garantir_espaco(m->campos, m->n, &m->cap, sizeof *m->campos);
     m->campos[m->n].chave = xstrdup(chave);
     m->campos[m->n].valor = xstrdup(valor);
     m->n++;
@@ -209,44 +209,59 @@ int msg_desserializar(msg_t *m, const char *buf, size_t tamanho)
 
 /* ------------------------------------------------------------ transporte */
 
-int msg_enviar_canal(msg_canal_fn enviar, void *ctx, const msg_t *m)
+char *msg_montar_quadro(const msg_t *m, size_t *tamanho)
 {
     size_t tam;
     char  *corpo = msg_serializar(m, &tam);
-    if (tam > MSG_TAMANHO_MAXIMO) { free(corpo); return -1; }
-    unsigned char cab[4] = {
-        (unsigned char)(tam >> 24), (unsigned char)(tam >> 16),
-        (unsigned char)(tam >> 8),  (unsigned char)tam
-    };
+    if (tam > MSG_TAMANHO_MAXIMO) {
+        free(corpo);
+        return NULL;
+    }
     /* cabeçalho + corpo num único bloco: uma escrita só */
     char *quadro = xmalloc(tam + 4);
-    memcpy(quadro, cab, 4);
+    quadro[0] = (char)((tam >> 24) & 0xFF); /* tamanho em big-endian */
+    quadro[1] = (char)((tam >> 16) & 0xFF);
+    quadro[2] = (char)((tam >> 8) & 0xFF);
+    quadro[3] = (char)(tam & 0xFF);
     memcpy(quadro + 4, corpo, tam);
-    int r = enviar(ctx, quadro, tam + 4);
-    free(quadro);
     free(corpo);
-    return r;
+    *tamanho = tam + 4;
+    return quadro;
 }
 
-int msg_receber_canal(msg_canal_fn receber, void *ctx, msg_t *m)
+long msg_tamanho_do_quadro(const unsigned char cab[4])
 {
-    unsigned char cab[4];
-    if (receber(ctx, cab, 4) != 0) return -1;
     size_t tam = ((size_t)cab[0] << 24) | ((size_t)cab[1] << 16) | ((size_t)cab[2] << 8) | cab[3];
     if (tam > MSG_TAMANHO_MAXIMO) return -1;
-    char *corpo = xmalloc(tam + 1);
-    if (tam > 0 && receber(ctx, corpo, tam) != 0) { free(corpo); return -1; }
-    corpo[tam] = '\0';
-    int r = msg_desserializar(m, corpo, tam);
-    free(corpo);
+    return (long)tam;
+}
+
+int msg_enviar(sock_t s, const msg_t *m)
+{
+    size_t n;
+    char  *quadro = msg_montar_quadro(m, &n);
+    if (!quadro) return -1;
+    int r = net_enviar_tudo(s, quadro, n);
+    free(quadro);
     return r;
 }
 
-static int sock_enviar(void *ctx, void *buf, size_t n) { return net_enviar_tudo(*(sock_t *)ctx, buf, n); }
-static int sock_receber(void *ctx, void *buf, size_t n) { return net_receber_tudo(*(sock_t *)ctx, buf, n); }
-
-int msg_enviar(sock_t s, const msg_t *m) { return msg_enviar_canal(sock_enviar, &s, m); }
-int msg_receber(sock_t s, msg_t *m) { return msg_receber_canal(sock_receber, &s, m); }
+int msg_receber(sock_t s, msg_t *m)
+{
+    unsigned char cab[4];
+    if (net_receber_tudo(s, cab, 4) != 0) return -1;
+    long tam = msg_tamanho_do_quadro(cab);
+    if (tam < 0) return -1;
+    char *corpo = xmalloc((size_t)tam + 1);
+    if (tam > 0 && net_receber_tudo(s, corpo, (size_t)tam) != 0) {
+        free(corpo);
+        return -1;
+    }
+    corpo[tam] = '\0';
+    int r = msg_desserializar(m, corpo, (size_t)tam);
+    free(corpo);
+    return r;
+}
 
 /* ------------------------------------------------------------ arquivos */
 

@@ -62,10 +62,10 @@ long long   msg_get_item_int(const msg_t *m, const char *prefixo, int i, const c
 char       *msg_serializar(const msg_t *m, size_t *tamanho);
 int         msg_desserializar(msg_t *m, const char *buf, size_t tamanho);
 
-/* Envio e recebimento com quadro de tamanho, sobre qualquer canal de bytes. */
-typedef int (*msg_canal_fn)(void *ctx, void *buf, size_t n);
-int         msg_enviar_canal(msg_canal_fn enviar, void *ctx, const msg_t *m);
-int         msg_receber_canal(msg_canal_fn receber, void *ctx, msg_t *m);
+/* Quadro = 4 bytes com o tamanho do corpo (big-endian) + o corpo.
+ * Usado pelo socket (msg_enviar/msg_receber) e pelo Named Pipe (ipc.c). */
+char       *msg_montar_quadro(const msg_t *m, size_t *tamanho); /* NULL se grande demais */
+long        msg_tamanho_do_quadro(const unsigned char cab[4]);   /* -1 se grande demais */
 
 /* Atalhos para socket TCP */
 int         msg_enviar(sock_t s, const msg_t *m);

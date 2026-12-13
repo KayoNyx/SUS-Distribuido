@@ -216,7 +216,7 @@ make && ./bin/demo
 
 ## 6. Problemas comuns
 
-- **"Já existe um sistema rodando na porta 5000"**: há uma demo aberta em outra janela. Feche-a.
+- **"Já existe um sistema rodando na porta 5000"**: há uma demo aberta em outra janela. Feche-a. Se não houver janela aberta (a demo travou e deixou processos para trás), encerre-os com: `taskkill /F /IM federal.exe /IM estado.exe /IM municipio.exe`
 - **O firewall do Windows pergunta sobre acesso à rede**: por padrão tudo escuta só em `127.0.0.1`, mas,
   se perguntar, pode permitir em rede privada.
 - **`gcc` não encontrado**: instale com o comando `winget` da seção 1.1.

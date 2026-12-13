@@ -65,7 +65,9 @@ static int chamar(const char *destino, const char *host, int porta, const char *
     msg_set_int(&req, "rpc.id", id);
     if (silencioso) msg_set(&req, "rpc.silencioso", "1");
 
-    if (!silencioso) log_msg(L_RPC, "-> %s.%s()", destino ? destino : host, proc);
+    const char *quem = host; /* nome do destino nos logs, ou o host se não tiver nome */
+    if (destino) quem = destino;
+    if (!silencioso) log_msg(L_RPC, "-> %s.%s()", quem, proc);
 
     msg_limpar(res);
     int    rc = RPC_FALHA_REDE;
@@ -81,9 +83,9 @@ static int chamar(const char *destino, const char *host, int porta, const char *
     }
     if (!silencioso) {
         if (rc == RPC_FALHA_REDE)
-            log_msg(L_ERRO, "RPC %s.%s(): sem resposta (%s:%d)", destino ? destino : host, proc, host, porta);
+            log_msg(L_ERRO, "RPC %s.%s(): sem resposta (%s:%d)", quem, proc, host, porta);
         else if (rc == RPC_ERRO_REMOTO)
-            log_msg(L_ERRO, "RPC %s.%s(): %s", destino ? destino : host, proc, msg_get_str(res, "rpc.erro", "erro"));
+            log_msg(L_ERRO, "RPC %s.%s(): %s", quem, proc, msg_get_str(res, "rpc.erro", "erro"));
     }
     msg_free(&req);
     return rc;

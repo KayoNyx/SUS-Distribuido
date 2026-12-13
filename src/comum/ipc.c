@@ -86,10 +86,8 @@ ipc_conexao *ipc_conectar(const char *nome, int timeout_ms)
     }
 }
 
-static int pipe_escrever(void *ctx, void *buf, size_t n)
+static int pipe_escrever(HANDLE h, const char *p, size_t n)
 {
-    HANDLE      h = *(HANDLE *)ctx;
-    const char *p = buf;
     while (n > 0) {
         DWORD escrito = 0;
         if (!WriteFile(h, p, (DWORD)n, &escrito, NULL) || escrito == 0) return -1;
@@ -99,10 +97,9 @@ static int pipe_escrever(void *ctx, void *buf, size_t n)
     return 0;
 }
 
-static int pipe_ler(void *ctx, void *buf, size_t n)
+static int pipe_ler(HANDLE h, void *buf, size_t n)
 {
-    HANDLE h = *(HANDLE *)ctx;
-    char  *p = buf;
+    char *p = buf;
     while (n > 0) {
         DWORD lido = 0;
         if (!ReadFile(h, p, (DWORD)n, &lido, NULL) || lido == 0) return -1;
@@ -112,8 +109,33 @@ static int pipe_ler(void *ctx, void *buf, size_t n)
     return 0;
 }
 
-int ipc_enviar(ipc_conexao *c, const msg_t *m) { return msg_enviar_canal(pipe_escrever, &c->h, m); }
-int ipc_receber(ipc_conexao *c, msg_t *m) { return msg_receber_canal(pipe_ler, &c->h, m); }
+/* Mesmo quadro do socket (tamanho + corpo), mas lido e escrito com ReadFile/WriteFile. */
+int ipc_enviar(ipc_conexao *c, const msg_t *m)
+{
+    size_t n;
+    char  *quadro = msg_montar_quadro(m, &n);
+    if (!quadro) return -1;
+    int r = pipe_escrever(c->h, quadro, n);
+    free(quadro);
+    return r;
+}
+
+int ipc_receber(ipc_conexao *c, msg_t *m)
+{
+    unsigned char cab[4];
+    if (pipe_ler(c->h, cab, 4) != 0) return -1;
+    long tam = msg_tamanho_do_quadro(cab);
+    if (tam < 0) return -1;
+    char *corpo = xmalloc((size_t)tam + 1);
+    if (tam > 0 && pipe_ler(c->h, corpo, (size_t)tam) != 0) {
+        free(corpo);
+        return -1;
+    }
+    corpo[tam] = '\0';
+    int r = msg_desserializar(m, corpo, (size_t)tam);
+    free(corpo);
+    return r;
+}
 
 void ipc_fechar(ipc_conexao *c)
 {
@@ -192,34 +214,9 @@ ipc_conexao *ipc_conectar(const char *nome, int timeout_ms)
     }
 }
 
-static int fd_escrever(void *ctx, void *buf, size_t n)
-{
-    int         fd = *(int *)ctx;
-    const char *p  = buf;
-    while (n > 0) {
-        ssize_t r = send(fd, p, n, MSG_NOSIGNAL);
-        if (r <= 0) return -1;
-        p += r;
-        n -= (size_t)r;
-    }
-    return 0;
-}
-
-static int fd_ler(void *ctx, void *buf, size_t n)
-{
-    int   fd = *(int *)ctx;
-    char *p  = buf;
-    while (n > 0) {
-        ssize_t r = recv(fd, p, n, 0);
-        if (r <= 0) return -1;
-        p += r;
-        n -= (size_t)r;
-    }
-    return 0;
-}
-
-int ipc_enviar(ipc_conexao *c, const msg_t *m) { return msg_enviar_canal(fd_escrever, &c->fd, m); }
-int ipc_receber(ipc_conexao *c, msg_t *m) { return msg_receber_canal(fd_ler, &c->fd, m); }
+/* No Linux o Unix Domain Socket é um socket: usa as mesmas funções do TCP. */
+int ipc_enviar(ipc_conexao *c, const msg_t *m) { return msg_enviar(c->fd, m); }
+int ipc_receber(ipc_conexao *c, msg_t *m) { return msg_receber(c->fd, m); }
 
 void ipc_fechar(ipc_conexao *c)
 {

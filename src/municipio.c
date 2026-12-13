@@ -97,7 +97,7 @@ static void carregar(void)
             copiar(M.hist[M.n_hist++], sizeof M.hist[0], msg_get_item(&m, "hist", i, "texto", ""));
         int nf = (int)msg_get_int(&m, "fila.n", 0);
         for (int i = 0; i < nf; i++) {
-            VEC_GARANTIR(M.fila, M.n_fila, M.cap_fila);
+            M.fila = garantir_espaco(M.fila, M.n_fila, &M.cap_fila, sizeof *M.fila);
             evento_t *e = &M.fila[M.n_fila++];
             memset(e, 0, sizeof *e);
             copiar(e->evento, sizeof e->evento, msg_get_item(&m, "fila", i, "evento", ""));
@@ -277,9 +277,10 @@ static void atender(const msg_t *q, msg_t *r)
     char origem_nome[80];
     if (ie_origem >= 0) nome_municipio(ie_origem, (int)p.municipio, origem_nome, sizeof origem_nome);
     else snprintf(origem_nome, sizeof origem_nome, "%s-%02u", uf_sigla(p.estado), p.municipio);
+    const char *de_onde = "cidadão de FORA";
+    if (local) de_onde = "cidadão LOCAL";
     log_msg(L_INFO, "ID %s decodificado: cidadão=%" PRIu64 " | estado=%u (%s) | município=%u  =>  %s",
-            idf, p.cidadao, p.estado, uf_sigla(p.estado), p.municipio,
-            local ? "cidadão LOCAL" : "cidadão de FORA");
+            idf, p.cidadao, p.estado, uf_sigla(p.estado), p.municipio, de_onde);
 
     /* 2) Validação do cidadão no cadastro (fica no Estado de origem) */
     validacao_t val;
@@ -341,7 +342,7 @@ static void atender(const msg_t *q, msg_t *r)
     else
         hist_add("Mês %d: %s (%s) para cidadão %s de fora", M.mes, tipo_nome(tipo), servico, idf);
     if (!local) {
-        VEC_GARANTIR(M.fila, M.n_fila, M.cap_fila);
+        M.fila = garantir_espaco(M.fila, M.n_fila, &M.cap_fila, sizeof *M.fila);
         M.fila[M.n_fila++] = ev;
     }
     salvar();
@@ -361,11 +362,17 @@ static void atender(const msg_t *q, msg_t *r)
         enviar_fila();
     }
 
-    responder(r, "ATENDIDO", "%s (%s) realizada em %s para %s", tipo_nome(tipo), servico, M.nome,
-              val.valido == 1 ? val.nome : idf);
-    msg_set_int(r, "local", local ? 1 : 0);
+    /* com o Estado fora do ar não temos o nome do cidadão: mostra o ID */
+    const char *nome_cidadao = "";
+    const char *para_quem    = idf;
+    if (val.valido == 1) {
+        nome_cidadao = val.nome;
+        para_quem    = val.nome;
+    }
+    responder(r, "ATENDIDO", "%s (%s) realizada em %s para %s", tipo_nome(tipo), servico, M.nome, para_quem);
+    msg_set_int(r, "local", local);
     msg_set(r, "evento", ev.evento);
-    msg_set(r, "cidadao_nome", val.valido == 1 ? val.nome : "");
+    msg_set(r, "cidadao_nome", nome_cidadao);
     log_msg(L_IPC, "-> resposta enviada ao cidadão: ATENDIDO");
 }
 

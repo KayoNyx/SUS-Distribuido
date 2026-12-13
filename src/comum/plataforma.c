@@ -139,6 +139,16 @@ void *xrealloc(void *p, size_t n)
     return q;
 }
 
+void *garantir_espaco(void *vetor, int n, int *cap, size_t tam_item)
+{
+    if (n < *cap) return vetor; /* ainda cabe */
+    if (*cap == 0)
+        *cap = 16;
+    else
+        *cap = *cap * 2;
+    return xrealloc(vetor, (size_t)*cap * tam_item);
+}
+
 char *xstrdup(const char *s)
 {
     size_t n = strlen(s) + 1;

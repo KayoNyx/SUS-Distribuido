@@ -6,16 +6,24 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Sigla do estado pelo índice, ou "??" se o índice for inválido. */
+static const char *sigla_ou_interrogacao(int ie)
+{
+    if (ie >= 0 && ie < N_ESTADOS) return ESTADOS[ie].sigla;
+    return "??";
+}
+
 void nome_estado(int ie, char *buf, size_t n)
 {
-    snprintf(buf, n, "ESTADO-%s", ie >= 0 && ie < N_ESTADOS ? ESTADOS[ie].sigla : "??");
+    snprintf(buf, n, "ESTADO-%s", sigla_ou_interrogacao(ie));
 }
 
 void nome_municipio(int ie, int codigo, char *buf, size_t n)
 {
-    const municipio_info *m = municipio_info_de(ie, codigo);
-    snprintf(buf, n, "%s-%02d %s", ie >= 0 && ie < N_ESTADOS ? ESTADOS[ie].sigla : "??", codigo,
-             m ? m->nome : "?");
+    const municipio_info *m    = municipio_info_de(ie, codigo);
+    const char           *nome = "?";
+    if (m) nome = m->nome;
+    snprintf(buf, n, "%s-%02d %s", sigla_ou_interrogacao(ie), codigo, nome);
 }
 
 int socket_requisicao(const char *destino, const char *host, int porta,
