@@ -69,7 +69,12 @@ void log_msg(log_tipo tipo, const char *fmt, ...)
 
     pthread_mutex_lock(&g_mtx);
     if (g_console) {
-        printf("%s %-26s %-6s %s\n", hora, g_nome, tag, texto);
+        /* Os 23 processos escrevem no mesmo console. A linha é montada
+         * inteira antes e escrita de uma vez só; com printf direto, cada
+         * pedaço sai separado e as linhas de processos diferentes se misturam. */
+        char linha[2200];
+        snprintf(linha, sizeof linha, "%s %-26s %-6s %s\n", hora, g_nome, tag, texto);
+        fputs(linha, stdout);
         fflush(stdout);
     }
     if (g_arquivo) {
