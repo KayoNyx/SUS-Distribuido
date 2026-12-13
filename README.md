@@ -29,8 +29,7 @@ do país, e o atendimento feito fora da cidade de origem é **compensado na cota
 | Município ↔ Estado | **RPC** feito no projeto (stubs, dispatcher e serialização) sobre TCP | `src/comum/rpc.c`, `src/comum/protocolo.c` |
 | Cidadão ↔ Município | **IPC** com *Named Pipe* no Windows (*Unix Domain Socket* no Linux) | `src/comum/ipc.c`, `src/municipio.c` |
 
-**Artigo técnico (normas ABNT):** [Artigo_SUS_Distribuido_ABNT.docx](Artigo_SUS_Distribuido_ABNT.docx) (Word) ·
-[ARTIGO.md](ARTIGO.md) (leitura no navegador)
+**Artigo técnico (normas ABNT):** [Artigo_SUS_Distribuido_ABNT.docx](Artigo_SUS_Distribuido_ABNT.docx) (Word)
 
 **Autores:** Kayo Gabriel e Gustavo Santos Dias · Sistemas Distribuídos · PUC Goiás · Prof. Claudio
 
@@ -191,7 +190,6 @@ sus-distribuido/
 │       ├── acesso.c/h       funções usadas pelo painel, pelo cidadão e pela demo
 │       └── processo.c/h     inicia e encerra processos (demo)
 ├── tests/testes.c           testes unitários
-├── ARTIGO.md                artigo técnico (versão para leitura no GitHub)
 ├── Artigo_SUS_Distribuido_ABNT.docx   artigo no padrão ABNT, em Word
 ├── bin/  obj/               gerados pela compilação
 ├── dados/                   estado salvo de cada processo (gerado ao rodar)
