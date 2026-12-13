@@ -72,6 +72,7 @@ static struct {
     cota_municipio     cotas[MAX_MUNICIPIOS + 1];
     bool               cota_entregue[MAX_MUNICIPIOS + 1]; /* o município já recebeu a cota do mês? */
     ajuste_texto      *aj_mes; int n_aj_mes; /* ajustes do mês atual (para o reenvio levar os motivos) */
+    bool               distribuindo; /* virada em andamento: a thread de reenvio espera ela terminar */
 } E;
 
 /* ======================================================== persistência */
@@ -666,6 +667,7 @@ static void *thread_entregar_cotas(void *arg)
         pthread_mutex_lock(&E.mtx);
         for (int mu = 1; mu <= E.e->n_municipios; mu++)
             if (!E.cota_entregue[mu]) falta = true;
+        if (E.distribuindo) falta = false; /* a virada ainda está entregando; não duplica */
         pthread_mutex_unlock(&E.mtx);
         if (falta && entregar_cotas() == 0)
             log_msg(L_OK, "Cotas atrasadas entregues: todos os municípios estão com a cota do mês");
@@ -765,6 +767,7 @@ static void sock_distribuir_cotas(sock_t s, const msg_t *q)
     free(E.aj_mes); /* troca os ajustes do mês anterior pelos deste mês */
     E.aj_mes   = aj;
     E.n_aj_mes = n_aj;
+    E.distribuindo = true;
     salvar();
     pthread_mutex_unlock(&E.mtx);
 
@@ -780,6 +783,9 @@ static void sock_distribuir_cotas(sock_t s, const msg_t *q)
 
     log_msg(L_COTA, "Compensações internas aplicadas: %d. Distribuindo aos %d municípios via RPC...", internas, nmun);
     int falhas = entregar_cotas();
+    pthread_mutex_lock(&E.mtx);
+    E.distribuindo = false;
+    pthread_mutex_unlock(&E.mtx);
     if (falhas > 0)
         log_msg(L_AVISO, "Mês %d: %d município(s) fora do ar; a cota deles será reenviada quando voltarem", mes, falhas);
     else

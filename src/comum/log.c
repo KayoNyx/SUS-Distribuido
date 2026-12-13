@@ -55,6 +55,16 @@ static const char *rotulo(log_tipo t)
     }
 }
 
+/* Quantas colunas o texto ocupa na tela. Em UTF-8, "â" tem 2 bytes mas
+ * ocupa 1 coluna: só contamos os bytes que começam um caractere. */
+static int largura_utf8(const char *s)
+{
+    int n = 0;
+    for (; *s; s++)
+        if (((unsigned char)*s & 0xC0) != 0x80) n++;
+    return n;
+}
+
 void log_msg(log_tipo tipo, const char *fmt, ...)
 {
     char texto[2048];
@@ -72,8 +82,14 @@ void log_msg(log_tipo tipo, const char *fmt, ...)
         /* Os 23 processos escrevem no mesmo console. A linha é montada
          * inteira antes e escrita de uma vez só; com printf direto, cada
          * pedaço sai separado e as linhas de processos diferentes se misturam. */
+        /* completa o nome com espaços até 27 colunas (%-26s contaria bytes) */
+        char espacos[32];
+        int  faltam = 27 - largura_utf8(g_nome);
+        if (faltam < 1) faltam = 1;
+        memset(espacos, ' ', (size_t)faltam);
+        espacos[faltam] = '\0';
         char linha[2200];
-        snprintf(linha, sizeof linha, "%s %-26s %-6s %s\n", hora, g_nome, tag, texto);
+        snprintf(linha, sizeof linha, "%s %s%s%-6s %s\n", hora, g_nome, espacos, tag, texto);
         fputs(linha, stdout);
         fflush(stdout);
     }
